@@ -677,3 +677,76 @@ func TestMCPAcceptsProxiedHost(t *testing.T) {
 		t.Fatalf("status %d, want 200", resp.StatusCode)
 	}
 }
+
+func TestMCPSeries(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	tok, err := store.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bootstrap(context.Background(), "domainsbot", "meridian", "lg", tok); err != nil {
+		t.Fatal(err)
+	}
+	httpSrv := httptest.NewServer(mcpserver.Handler(app.New(s)))
+	t.Cleanup(httpSrv.Close)
+	ctx := context.Background()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   httpSrv.URL,
+		HTTPClient: &http.Client{Transport: bearerTransport{base: http.DefaultTransport, token: tok}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	call := func(name string, args map[string]any) (*mcp.CallToolResult, string) {
+		t.Helper()
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		if res.IsError {
+			for _, c := range res.Content {
+				if tc, ok := c.(*mcp.TextContent); ok {
+					raw = append(raw, tc.Text...)
+				}
+			}
+		}
+		return res, string(raw)
+	}
+
+	res, out := call("create_task", map[string]any{"title": "x", "idempotency_key": "k0", "prefix": "M"})
+	if !res.IsError || !strings.Contains(out, "series M does not exist") {
+		t.Fatalf("unknown series should be a clear error: %s", out)
+	}
+	res, out = call("create_series", map[string]any{"prefix": "M", "default": true})
+	if res.IsError || !strings.Contains(out, `"default_prefix":"M"`) || !strings.Contains(out, `"next":"M-001"`) {
+		t.Fatalf("create_series: %s", out)
+	}
+	res, out = call("create_task", map[string]any{"title": "x", "idempotency_key": "k1"})
+	if res.IsError || !strings.Contains(out, "M-001") {
+		t.Fatalf("bare create should use the default: %s", out)
+	}
+	res, out = call("next_task", map[string]any{})
+	if res.IsError || !strings.Contains(out, "M-001") {
+		t.Fatalf("bare next should use the default: %s", out)
+	}
+	res, out = call("list_series", map[string]any{})
+	if res.IsError || !strings.Contains(out, `"next":"T-001"`) || !strings.Contains(out, `"next":"M-002"`) {
+		t.Fatalf("list_series: %s", out)
+	}
+	res, out = call("set_default_series", map[string]any{"prefix": "T"})
+	if res.IsError || !strings.Contains(out, `"default_prefix":"T"`) {
+		t.Fatalf("set_default_series: %s", out)
+	}
+	res, out = call("list_ledgers", map[string]any{})
+	if res.IsError || !strings.Contains(out, `"default_prefix":"T"`) {
+		t.Fatalf("list_ledgers: %s", out)
+	}
+}

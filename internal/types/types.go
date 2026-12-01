@@ -73,6 +73,16 @@ type Ledger struct {
 	CreatedAt            time.Time
 	ArchiveDoneAfterDays *int // nil means use the process default
 	PurgeDoneAfterDays   *int // nil means use the process default
+	DefaultPrefix        string
+}
+
+// Prefix is the series a create or next without a prefix lands in. Ledgers
+// read before the default_prefix column existed come back empty and mean T.
+func (l Ledger) Prefix() string {
+	if l.DefaultPrefix == "" {
+		return "T"
+	}
+	return l.DefaultPrefix
 }
 
 type Series struct {

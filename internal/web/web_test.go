@@ -713,3 +713,66 @@ func TestResetLedgerHTTP(t *testing.T) {
 		t.Fatalf("create after reset %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSeriesHTTP(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	tok, err := store.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bootstrap(context.Background(), "domainsbot", "parallax", "lg", tok); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := web.New(app.New(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr *bytes.Buffer
+		if body != "" {
+			rdr = bytes.NewBufferString(body)
+		} else {
+			rdr = &bytes.Buffer{}
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := do(http.MethodPost, "/v1/domainsbot/parallax/tasks", `{"title":"x","idempotency_key":"k0","prefix":"P"}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "series P does not exist") {
+		t.Fatalf("unknown series %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/v1/domainsbot/parallax/series", `{"prefix":"p","default":true}`)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"default_prefix":"P"`) {
+		t.Fatalf("create series %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/v1/domainsbot/parallax/series", `{"prefix":"P"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate series %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/v1/domainsbot/parallax/tasks", `{"title":"x","idempotency_key":"k1"}`)
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), "P-001") {
+		t.Fatalf("bare create %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodPost, "/v1/domainsbot/parallax/series/default", `{"prefix":"T"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"default_prefix":"T"`) {
+		t.Fatalf("set default %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/v1/domainsbot/parallax/series", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"next":"P-002"`) {
+		t.Fatalf("list series %d %s", rec.Code, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/v1/domainsbot/ledgers", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"default_prefix":"T"`) {
+		t.Fatalf("ledger json %d %s", rec.Code, rec.Body.String())
+	}
+}

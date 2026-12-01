@@ -76,6 +76,7 @@ func migrate(db *sql.DB) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_tokens_email ON tokens(email) WHERE email != '' AND revoked_at = ''`,
 		`ALTER TABLE ledgers ADD COLUMN archive_done_after_days INTEGER`,
 		`ALTER TABLE ledgers ADD COLUMN purge_done_after_days INTEGER`,
+		`ALTER TABLE ledgers ADD COLUMN default_prefix TEXT NOT NULL DEFAULT 'T'`,
 		`ALTER TABLE tasks ADD COLUMN claim_id_hash TEXT`,
 		`ALTER TABLE tasks ADD COLUMN verified_by TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tasks ADD COLUMN closed_by TEXT NOT NULL DEFAULT ''`,
@@ -235,7 +236,7 @@ func (s *Store) Bootstrap(ctx context.Context, ownerSlug, ledgerSlug, actor, tok
 		}
 		out = BootstrapResult{
 			Owner:   types.Owner{ID: oid, Slug: ownerSlug, MaxLedgers: 8, CreatedAt: t},
-			Ledger:  types.Ledger{ID: lid, OwnerID: oid, OwnerSlug: ownerSlug, Slug: ledgerSlug, Title: ledgerSlug, CreatedAt: t},
+			Ledger:  types.Ledger{ID: lid, OwnerID: oid, OwnerSlug: ownerSlug, Slug: ledgerSlug, Title: ledgerSlug, CreatedAt: t, DefaultPrefix: "T"},
 			Series:  types.Series{ID: sid, LedgerID: lid, Prefix: "T", NextN: 1},
 			TokenID: tid,
 			Token:   tokenPlain,
@@ -340,6 +341,9 @@ func (s *Store) CreateTask(ctx context.Context, p CreateTaskParams) (types.Task,
 		var ser types.Series
 		if err := tx.QueryRowContext(ctx, `SELECT id, ledger_id, prefix, next_n FROM series WHERE ledger_id = ? AND prefix = ?`,
 			p.LedgerID, p.Prefix).Scan(&ser.ID, &ser.LedgerID, &ser.Prefix, &ser.NextN); err != nil {
+			if err == sql.ErrNoRows {
+				return ErrNoSeries
+			}
 			return fmt.Errorf("series %s: %w", p.Prefix, err)
 		}
 		n := ser.NextN

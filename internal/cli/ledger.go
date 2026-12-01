@@ -8,7 +8,7 @@ import (
 
 func Ledger(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: ledger ledger create|list|set|reset")
+		fmt.Fprintln(os.Stderr, "usage: ledger ledger create|list|set|reset|series")
 		return 2
 	}
 	switch args[0] {
@@ -20,8 +20,10 @@ func Ledger(args []string) int {
 		return ledgerSet(args[1:])
 	case "reset":
 		return ledgerReset(args[1:])
+	case "series":
+		return ledgerSeries(args[1:])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: ledger ledger create|list|set|reset")
+		fmt.Fprintln(os.Stderr, "usage: ledger ledger create|list|set|reset|series")
 		return 2
 	}
 }
@@ -183,6 +185,67 @@ func ledgerReset(args []string) int {
 		return 2
 	}
 	out, err := c.do("POST", "/v1/"+*owner+"/"+*slug+"/reset", map[string]any{"confirm": *confirm})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return printJSON(out)
+}
+
+const seriesUsage = "usage: ledger ledger series list|add|default --slug LEDGER [--prefix M] [--default]"
+
+// ledgerSeries lists a ledger's series, adds one, or changes the default. Add
+// and default are owner admin only; list works with any token on the ledger.
+func ledgerSeries(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, seriesUsage)
+		return 2
+	}
+	verb := args[0]
+	if verb != "list" && verb != "add" && verb != "default" {
+		fmt.Fprintln(os.Stderr, seriesUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("ledger series "+verb, flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	profile := fs.String("profile", "", "config profile (owner admin for add and default)")
+	owner := fs.String("owner", "", "owner slug (default from profile)")
+	slug := fs.String("slug", "", "ledger slug")
+	prefix := fs.String("prefix", "", "one-letter series, for example M")
+	makeDefault := fs.Bool("default", false, "add: also make it the ledger's default series")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *slug == "" {
+		fmt.Fprintf(os.Stderr, "ledger series %s: --slug is required\n", verb)
+		return 2
+	}
+	if verb != "list" && *prefix == "" {
+		fmt.Fprintf(os.Stderr, "ledger series %s: --prefix is required\n", verb)
+		return 2
+	}
+	c, err := newAPI(*profile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if *owner == "" {
+		*owner = c.owner
+	}
+	if *owner == "" {
+		fmt.Fprintf(os.Stderr, "ledger series %s: --owner is required\n", verb)
+		return 2
+	}
+	path := "/v1/" + *owner + "/" + *slug + "/series"
+	var out any
+	switch verb {
+	case "list":
+		out, err = c.do("GET", path, nil)
+	case "add":
+		out, err = c.do("POST", path, map[string]any{"prefix": *prefix, "default": *makeDefault})
+	case "default":
+		out, err = c.do("POST", path+"/default", map[string]any{"prefix": *prefix})
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

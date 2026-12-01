@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.28.0
+
+A ledger can carry more than one series, and an owner admin picks which one is
+the default.
+
+Series were in the design from v1 (one letter, at most five per ledger) and
+`create_task` took a `prefix`, but only `T` was ever created and nothing could
+add another. Asking for `M` failed with `series M: sql: no rows in result set`,
+which read as a server fault. Agents that had been told to use `M-` or `P-`
+fell back to `T-`.
+
+`create_series` (MCP), `POST /v1/:owner/:ledger/series` and
+`ledger ledger series add` add a series numbered from 001. They are owner
+admin only and allow five series per ledger. `default: true`, or
+`set_default_series` later, makes it the series that a create or MCP
+`next_task` without a `prefix` uses. That way a session that forgets the
+prefix still lands in the right series. `list_series` shows each series and
+the next handle it will allocate. `list_ledgers` and the ledger JSON now
+include `default_prefix`.
+
+A create with a prefix the ledger does not have is refused. The error names
+the series the ledger does have and says an owner admin adds new ones with
+`create_series`. Agents never create a series by passing a new letter: a
+typo would become a permanent series, and tasks cannot be deleted.
+`reset_ledger` already restarted every series. Its description now says so.
+
+Existing ledgers migrate with `T` as their default, so nothing changes until
+an admin adds a series. HTTP `next` without a prefix still claims from any
+series.
+
 ## 0.27.2
 
 An owner with open ledger slots creates the next board on the owner page.

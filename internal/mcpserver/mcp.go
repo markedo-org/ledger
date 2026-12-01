@@ -112,7 +112,7 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 	}, h.listLedgers)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_ledger",
-		Description: "Create a ledger under an owner. Owner admin or operator. Enforces max_ledgers. Creates series T. Owner admin: mints a ledger-bound write token (shown once) and returns an MCP config named for the project. Operator: pass actor to mint, or use the returned mcp object after create_token.",
+		Description: "Create a ledger under an owner. Owner admin or operator. Enforces max_ledgers. Creates series T; add more with create_series. Owner admin: mints a ledger-bound write token (shown once) and returns an MCP config named for the project. Operator: pass actor to mint, or use the returned mcp object after create_token.",
 	}, h.createLedger)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_token",
@@ -128,8 +128,20 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 	}, h.revokeToken)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "reset_ledger",
-		Description: "Wipe every task on a ledger and restart the series at T-001. Owner admin only. confirm must be exactly owner/ledger. Tokens and the ledger row stay. Write tokens are refused. Irreversible.",
+		Description: "Wipe every task on a ledger and restart every series at 001. Owner admin only. confirm must be exactly owner/ledger. Tokens and the ledger row stay. Write tokens are refused. Irreversible.",
 	}, h.resetLedger)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "list_series",
+		Description: "List a ledger's series (the letter in front of a handle, as in M-001), the next handle each will allocate, and the default series a create_task without prefix lands in.",
+	}, h.listSeries)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "create_series",
+		Description: "Add a one-letter series to a ledger, numbered from 001. Owner admin only. At most five series per ledger. default=true also makes it the series a create_task or next_task without prefix uses. Cannot be undone: tasks cannot be deleted, so a mistaken series stays.",
+	}, h.createSeries)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "set_default_series",
+		Description: "Set which existing series a create_task or next_task without prefix uses. Owner admin only. Existing tasks keep their handles.",
+	}, h.setDefaultSeries)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_owner",
 		Description: "Create an owner. Operator token only. Optional first ledger and actor mints an owner-scoped admin token (plaintext once), not a ledger-bound token. Default max_ledgers is 1. For project agents, create_token with ledger set and role write.",
@@ -148,7 +160,7 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 	}, h.getTask)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_task",
-		Description: "Create a task. Allocates the next handle in the series (default T). Always send idempotency_key. Optional tags: at most three lowercase slugs. Does not claim the task. A create cannot be undone: there is no delete, so a task made by mistake is closed with evidence saying so. The title can be corrected with set_title.",
+		Description: "Create a task. Allocates the next handle in the series: prefix if given, else the ledger's default series (T unless an owner admin changed it). The series must already exist; list_series shows them, and an unknown prefix is refused rather than created. Always send idempotency_key. Optional tags: at most three lowercase slugs. Does not claim the task. A create cannot be undone: there is no delete, so a task made by mistake is closed with evidence saying so. The title can be corrected with set_title.",
 	}, h.createTask)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "claim_task",
@@ -156,7 +168,7 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 	}, h.claimTask)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "next_task",
-		Description: "Atomically claim the next eligible NOW task in the series. Returns claim_id once. Keep it in this chat. Prefer this over listing then claiming.",
+		Description: "Atomically claim the next eligible NOW task in the series: prefix if given, else the ledger's default series. Returns claim_id once. Keep it in this chat. Prefer this over listing then claiming.",
 	}, h.nextTask)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "add_note",
@@ -258,8 +270,9 @@ type listLedgersOut struct {
 }
 
 type ledgerBrief struct {
-	Slug  string `json:"slug"`
-	Title string `json:"title"`
+	Slug          string `json:"slug"`
+	Title         string `json:"title"`
+	DefaultPrefix string `json:"default_prefix"`
 }
 
 func (h *host) listLedgers(ctx context.Context, _ *mcp.CallToolRequest, in listLedgersIn) (*mcp.CallToolResult, listLedgersOut, error) {
@@ -273,7 +286,7 @@ func (h *host) listLedgers(ctx context.Context, _ *mcp.CallToolRequest, in listL
 	}
 	out := listLedgersOut{Owner: owner, Ledgers: []ledgerBrief{}}
 	for _, l := range ledgers {
-		out.Ledgers = append(out.Ledgers, ledgerBrief{Slug: l.Slug, Title: l.Title})
+		out.Ledgers = append(out.Ledgers, ledgerBrief{Slug: l.Slug, Title: l.Title, DefaultPrefix: l.Prefix()})
 	}
 	return nil, out, nil
 }
@@ -425,6 +438,80 @@ func (h *host) resetLedger(ctx context.Context, _ *mcp.CallToolRequest, in reset
 	return nil, resetLedgerOut{Owner: l.OwnerSlug, Ledger: l.Slug, Title: l.Title, TasksDeleted: n}, nil
 }
 
+type seriesIn struct {
+	Owner  string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Ledger string `json:"ledger,omitempty" jsonschema:"Ledger slug. Required when the token covers several ledgers."`
+}
+
+type createSeriesIn struct {
+	Owner   string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Ledger  string `json:"ledger,omitempty" jsonschema:"Ledger slug. Required when the token covers several ledgers."`
+	Prefix  string `json:"prefix" jsonschema:"One letter A-Z, for example M"`
+	Default bool   `json:"default,omitempty" jsonschema:"Also make it the ledger's default series"`
+}
+
+type setDefaultSeriesIn struct {
+	Owner  string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Ledger string `json:"ledger,omitempty" jsonschema:"Ledger slug. Required when the token covers several ledgers."`
+	Prefix string `json:"prefix" jsonschema:"An existing series letter"`
+}
+
+type seriesBrief struct {
+	Prefix string `json:"prefix"`
+	Next   string `json:"next"`
+}
+
+type seriesOut struct {
+	Owner         string        `json:"owner"`
+	Ledger        string        `json:"ledger"`
+	DefaultPrefix string        `json:"default_prefix"`
+	Series        []seriesBrief `json:"series"`
+}
+
+func toSeriesOut(l types.Ledger, ser []types.Series) seriesOut {
+	out := seriesOut{Owner: l.OwnerSlug, Ledger: l.Slug, DefaultPrefix: l.Prefix(), Series: []seriesBrief{}}
+	for _, x := range ser {
+		out.Series = append(out.Series, seriesBrief{Prefix: x.Prefix, Next: types.FormatHandle(x.Prefix, x.NextN)})
+	}
+	return out
+}
+
+func (h *host) listSeries(ctx context.Context, _ *mcp.CallToolRequest, in seriesIn) (*mcp.CallToolResult, seriesOut, error) {
+	owner, ledger, err := h.scope(ctx, in.Owner, in.Ledger)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	l, ser, err := h.app.ListSeries(ctx, h.tok, owner, ledger)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	return nil, toSeriesOut(l, ser), nil
+}
+
+func (h *host) createSeries(ctx context.Context, _ *mcp.CallToolRequest, in createSeriesIn) (*mcp.CallToolResult, seriesOut, error) {
+	owner, ledger, err := h.scope(ctx, in.Owner, in.Ledger)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	l, ser, err := h.app.CreateSeries(ctx, h.tok, owner, ledger, in.Prefix, in.Default)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	return nil, toSeriesOut(l, ser), nil
+}
+
+func (h *host) setDefaultSeries(ctx context.Context, _ *mcp.CallToolRequest, in setDefaultSeriesIn) (*mcp.CallToolResult, seriesOut, error) {
+	owner, ledger, err := h.scope(ctx, in.Owner, in.Ledger)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	l, ser, err := h.app.SetDefaultSeries(ctx, h.tok, owner, ledger, in.Prefix)
+	if err != nil {
+		return nil, seriesOut{}, err
+	}
+	return nil, toSeriesOut(l, ser), nil
+}
+
 type createOwnerIn struct {
 	Slug       string `json:"slug" jsonschema:"Owner slug, for example acme"`
 	MaxLedgers int    `json:"max_ledgers,omitempty" jsonschema:"Cap. 0 or omit means 1 on create."`
@@ -555,7 +642,7 @@ type createIn struct {
 	Body           string   `json:"body,omitempty" jsonschema:"Standing description"`
 	Phase          string   `json:"phase,omitempty" jsonschema:"NOW, NEXT, LATER, GATED, or PARKED. Default NOW."`
 	Size           string   `json:"size,omitempty" jsonschema:"S, M, L, or empty"`
-	Prefix         string   `json:"prefix,omitempty" jsonschema:"One-letter series. Default T."`
+	Prefix         string   `json:"prefix,omitempty" jsonschema:"One-letter series that already exists on the ledger. Default: the ledger's default series."`
 	Ref            string   `json:"ref,omitempty" jsonschema:"Pointer to a detail doc"`
 	IdempotencyKey string   `json:"idempotency_key" jsonschema:"Required. Agents retry; this prevents duplicate IDs."`
 	Checks         []string `json:"checks,omitempty" jsonschema:"Optional sub-checkboxes, not separate tasks"`
@@ -606,7 +693,7 @@ func (h *host) claimTask(ctx context.Context, _ *mcp.CallToolRequest, in claimIn
 type nextIn struct {
 	Owner      string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
 	Ledger     string `json:"ledger,omitempty" jsonschema:"Ledger slug. Defaults to the token's ledger."`
-	Prefix     string `json:"prefix,omitempty" jsonschema:"Series prefix filter. Default T."`
+	Prefix     string `json:"prefix,omitempty" jsonschema:"Series prefix filter. Default: the ledger's default series."`
 	TTLSeconds int    `json:"ttl_seconds,omitempty" jsonschema:"Lease length in seconds. Default 1800."`
 }
 
@@ -619,9 +706,9 @@ func (h *host) nextTask(ctx context.Context, _ *mcp.CallToolRequest, in nextIn) 
 	if in.TTLSeconds > 0 {
 		ttl = time.Duration(in.TTLSeconds) * time.Second
 	}
-	prefix := in.Prefix
-	if prefix == "" {
-		prefix = "T"
+	prefix, err := h.app.ResolvePrefix(ctx, h.tok, owner, ledger, in.Prefix)
+	if err != nil {
+		return nil, nil, err
 	}
 	t, err := h.app.Next(ctx, h.tok, owner, ledger, prefix, ttl)
 	if err != nil {

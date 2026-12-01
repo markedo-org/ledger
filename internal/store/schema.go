@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS ledgers (
   created_at TEXT NOT NULL,
   archive_done_after_days INTEGER,
   purge_done_after_days INTEGER,
+  default_prefix TEXT NOT NULL DEFAULT 'T',
   UNIQUE(owner_id, slug)
 );
 

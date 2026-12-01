@@ -116,6 +116,9 @@ func (s *Server) Engine() *gin.Engine {
 	v1.POST("/:owner/ledgers", s.createLedger)
 	v1.PATCH("/:owner/ledgers/:ledger", s.patchLedger)
 	v1.POST("/:owner/:ledger/reset", s.resetLedger)
+	v1.GET("/:owner/:ledger/series", s.listSeries)
+	v1.POST("/:owner/:ledger/series", s.createSeries)
+	v1.POST("/:owner/:ledger/series/default", s.setDefaultSeries)
 	v1.POST("/:owner/tokens", s.createToken)
 	v1.GET("/:owner/tokens", s.listTokens)
 	v1.DELETE("/:owner/tokens/:id", s.revokeToken)
@@ -289,8 +292,64 @@ func (s *Server) ledgerJSON(l types.Ledger) gin.H {
 		"title":                   l.Title,
 		"archive_done_after_days": archive,
 		"purge_done_after_days":   purge,
+		"default_prefix":          l.Prefix(),
 		"created_at":              l.CreatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+func seriesJSON(l types.Ledger, ser []types.Series) gin.H {
+	list := make([]gin.H, 0, len(ser))
+	for _, x := range ser {
+		list = append(list, gin.H{"prefix": x.Prefix, "next": types.FormatHandle(x.Prefix, x.NextN)})
+	}
+	return gin.H{
+		"owner":          l.OwnerSlug,
+		"ledger":         l.Slug,
+		"default_prefix": l.Prefix(),
+		"series":         list,
+	}
+}
+
+func (s *Server) listSeries(c *gin.Context) {
+	l, ser, err := s.App.ListSeries(c.Request.Context(), tokenFrom(c), c.Param("owner"), c.Param("ledger"))
+	if err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, seriesJSON(l, ser))
+}
+
+func (s *Server) createSeries(c *gin.Context) {
+	var in struct {
+		Prefix  string `json:"prefix"`
+		Default bool   `json:"default"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		s.fail(c, err)
+		return
+	}
+	l, ser, err := s.App.CreateSeries(c.Request.Context(), tokenFrom(c), c.Param("owner"), c.Param("ledger"), in.Prefix, in.Default)
+	if err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, seriesJSON(l, ser))
+}
+
+func (s *Server) setDefaultSeries(c *gin.Context) {
+	var in struct {
+		Prefix string `json:"prefix"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		s.fail(c, err)
+		return
+	}
+	l, ser, err := s.App.SetDefaultSeries(c.Request.Context(), tokenFrom(c), c.Param("owner"), c.Param("ledger"), in.Prefix)
+	if err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, seriesJSON(l, ser))
 }
 
 func (s *Server) patchLedger(c *gin.Context) {

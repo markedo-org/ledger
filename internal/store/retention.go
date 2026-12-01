@@ -9,7 +9,7 @@ import (
 	"github.com/markedo-org/ledger/internal/types"
 )
 
-const ledgerCols = `l.id, l.owner_id, o.slug, l.slug, l.title, l.created_at, l.archive_done_after_days, l.purge_done_after_days`
+const ledgerCols = `l.id, l.owner_id, o.slug, l.slug, l.title, l.created_at, l.archive_done_after_days, l.purge_done_after_days, l.default_prefix`
 
 type TaskList struct {
 	DoneOnly      bool
@@ -22,7 +22,7 @@ func scanLedger(sc interface{ Scan(dest ...any) error }) (types.Ledger, error) {
 	var l types.Ledger
 	var created string
 	var archive, purge sql.NullInt64
-	if err := sc.Scan(&l.ID, &l.OwnerID, &l.OwnerSlug, &l.Slug, &l.Title, &created, &archive, &purge); err != nil {
+	if err := sc.Scan(&l.ID, &l.OwnerID, &l.OwnerSlug, &l.Slug, &l.Title, &created, &archive, &purge, &l.DefaultPrefix); err != nil {
 		return l, err
 	}
 	l.CreatedAt = parseTime(created)

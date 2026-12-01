@@ -143,7 +143,12 @@ that chat only.
    `claim_task` `steal: true` and a reason saying so. That works on your
    own actor, mints a fresh id, and is written to the event log.
 2. Intent-shaped operations only. No whole-object PUT.
-3. Actor is the token, not a prefix. Series `T-` is a workstream.
+3. Actor is the token, not a prefix. A series (`T-`, `M-`) is a workstream.
+   Omit `prefix` to use the ledger's default series. Pass one only when the
+   humans gave you a series to use. `list_series` shows which exist. If a
+   create is refused because the series does not exist, stop and ask an
+   owner admin to run `create_series`. Handles cannot be renumbered later, so
+   do not fall back to another series without telling the human.
 4. `idempotency_key` on every create. Agents retry.
 5. Closing needs `evidence`. All checks must be ticked (`set_check`).
 6. Moving a task later needs `reason`. A fourth silent deferral is refused
@@ -167,7 +172,8 @@ that chat only.
 `create_owner` and `set_max_ledgers` (operator), `list_tasks`, `get_task`,
 `create_task`, `claim_task`, `next_task`, `add_note`, `set_check`,
 `set_phase`, `close_task`, `verify_task`, `heartbeat_task`,
-`release_task`, `review_url`, `set_tags`.
+`release_task`, `review_url`, `set_tags`, `list_series`, `create_series` and
+`set_default_series` (owner admin).
 
 A ledger-bound **write** token can work tasks. It cannot create ledgers or
 mint tokens. `create_ledger` as owner admin mints a ledger-bound write token

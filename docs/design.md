@@ -7,7 +7,8 @@ Settled 2026-08-12. Longer reasoning lives in the Markedo meta-repo at
 
 A server. Same binary self-hosted or hosted. Four agents point at one URL.
 Owner slug, then ledgers as projects (`markedo/dispatch`). Default series `T`,
-handles `T-001`…, one-letter prefix, at most five series. Actor is who did it
+handles `T-001`…, one-letter prefix, at most five series. An owner admin adds
+a series and picks the default one; agents never mint one. Actor is who did it
 and is not the series.
 
 ## Interfaces
@@ -40,7 +41,7 @@ OAuth. A bearer token is enough to dogfood and to self-host. API and MCP use
   audit. Cannot self-revoke; mint the replacement first.
 - Two identities: uuid plus human handle, allocated in the insert transaction.
   Numbers never reused while those tasks exist. An owner admin reset
-  (confirm `owner/ledger`) wipes the ledger and restarts the series at 1.
+  (confirm `owner/ledger`) wipes the ledger and restarts every series at 1.
   Idempotency key on create.
 - Intent-shaped operations. Append-only notes. No `PUT` of a whole task.
 - Claims are leases (default 30 minutes, agent may request longer). Reaper.

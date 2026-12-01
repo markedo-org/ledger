@@ -93,7 +93,10 @@ on the body. Create requires `idempotency_key` (JSON or header
 | GET | `/v1/:owner/ledgers` | List ledgers |
 | POST | `/v1/:owner/ledgers` | Create ledger (owner admin or operator; enforces `max_ledgers`) |
 | PATCH | `/v1/:owner/ledgers/:ledger` | Title and DONE retention (owner admin) |
-| POST | `/v1/:owner/:ledger/reset` | Wipe tasks and restart at T-001 (owner admin). `confirm` must be `owner/ledger`. |
+| POST | `/v1/:owner/:ledger/reset` | Wipe tasks and restart every series at 001 (owner admin). `confirm` must be `owner/ledger`. |
+| GET | `/v1/:owner/:ledger/series` | Series on the ledger, the next handle each allocates, and `default_prefix` |
+| POST | `/v1/:owner/:ledger/series` | Add a series (owner admin). `prefix` is one letter; `default: true` also makes it the default. At most five. |
+| POST | `/v1/:owner/:ledger/series/default` | Set the default series to an existing `prefix` (owner admin) |
 | GET | `/v1/:owner/tokens` | List tokens (owner admin; id and metadata only, no secret). |
 | POST | `/v1/:owner/tokens` | Mint a bearer token (owner admin; operator may mint role write only). Plaintext and id returned once. Optional `email`. |
 | DELETE | `/v1/:owner/tokens/:id` | Revoke token (owner admin; irreversible). |
@@ -113,7 +116,12 @@ on the body. Create requires `idempotency_key` (JSON or header
 | POST | `/v1/:owner/:ledger/tasks/:handle/verify` | Refresh verified date, recording your actor as the verifier |
 | POST | `/v1/:owner/:ledger/next` | Claim the next eligible NOW task |
 
-Handles are `T-001` (one-letter series, default `T`). Default lease is 30
+Handles are `T-001` (one-letter series, default `T`). Every ledger starts with
+series `T`. An owner admin adds up to four more (`M-001`, `P-001`) and may make
+one of them the default, which is where a create or MCP `next_task` without a
+`prefix` lands. A create naming a series the ledger does not have is refused
+with the series it does have; it never creates one. HTTP `next` without a
+prefix still takes the next task from any series. Default lease is 30
 minutes.
 
 ### Limits

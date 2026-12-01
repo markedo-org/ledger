@@ -87,14 +87,14 @@ review session.
 `create_owner`, `set_max_ledgers`, `list_tasks`, `get_task`, `create_task`,
 `claim_task`, `next_task`, `add_note`, `set_check`, `set_phase`,
 `close_task`, `verify_task`, `heartbeat_task`, `release_task`, `review_url`,
-`set_tags`, `set_title`. `set_phase` accepts optional `force` to override a fourth deferral.
+`set_tags`, `set_title`, `list_series`, `create_series`, `set_default_series`. `set_phase` accepts optional `force` to override a fourth deferral.
 
 `create_owner` and `set_max_ledgers` need the operator token
 (`LEDGER_OPERATOR_TOKEN`). `create_ledger` and `create_token` accept owner admin
 or operator; the operator may mint role write or read but not admin for an owner that
 already exists. `list_tokens`, `revoke_token`, and `reset_ledger` are owner admin
 only. A ledger-bound write token is refused for token list and revoke. `reset_ledger` requires `confirm` equal to
-`owner/ledger`. It wipes every task and restarts the series at T-001.
+`owner/ledger`. It wipes every task and restarts every series at 001.
 Write tokens are refused. Tokens and the ledger row stay.
 
 `create_token` returns plaintext and id once. Prefer `next_task` over list-then-claim. `create_task` requires `idempotency_key`.
@@ -125,6 +125,17 @@ timer, and the deletion lands weeks later, on a board nobody was watching at the
 time. `reset_ledger` is destructive too, but visibly and at once, and it makes
 you name the ledger to confirm. A retention change made by an agent that
 misread a request would look like nothing at all until the history was gone.
+
+Every ledger starts with series `T`. `create_series` (owner admin) adds a
+one-letter series numbered from 001, at most five per ledger, and `default:
+true` makes it the series `create_task` and `next_task` use when the call
+passes no `prefix`. `set_default_series` moves the default between existing
+series. `list_series` shows what exists and is open to any token on the
+ledger. `create_task` with a prefix the ledger does not have is refused with
+the list of series it does have. It does not create one, because a mistyped
+letter would then be a permanent series and tasks cannot be deleted. Unlike
+retention, the default is visible in the reply to the very next create, so it
+is a tool and not a board-only setting.
 
 `claim_task` and `next_task` return `claim_id` once. Keep it in that chat.
 Pass it on heartbeat, same-actor re-claim, release, close, phase, checks, and

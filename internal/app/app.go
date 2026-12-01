@@ -199,12 +199,11 @@ func (a *App) Create(ctx context.Context, tok types.Token, owner, ledger string,
 		}
 		checks = append(checks, c)
 	}
-	prefix := strings.ToUpper(strings.TrimSpace(in.Prefix))
-	if prefix == "" {
-		prefix = "T"
-	}
-	if !types.ValidPrefix(prefix) {
-		return types.Task{}, false, fmt.Errorf("%w: series prefix must be one letter", ErrInvalid)
+	prefix := l.Prefix()
+	if strings.TrimSpace(in.Prefix) != "" {
+		if prefix, err = normalizePrefix(in.Prefix); err != nil {
+			return types.Task{}, false, err
+		}
 	}
 	phase := types.PhaseNOW
 	if in.Phase != "" {
@@ -235,6 +234,9 @@ func (a *App) Create(ctx context.Context, tok types.Token, owner, ledger string,
 		Checks:         checks,
 		Tags:           tags,
 	})
+	if errors.Is(err, store.ErrNoSeries) {
+		return task, false, a.noSeriesError(ctx, l, prefix)
+	}
 	return task, replay, err
 }
 
@@ -710,7 +712,18 @@ func (a *App) Next(ctx context.Context, tok types.Token, owner, ledger, prefix s
 		return types.Task{}, err
 	}
 	now := time.Now().UTC()
-	prefix = strings.ToUpper(prefix)
+	prefix = strings.ToUpper(strings.TrimSpace(prefix))
+	if prefix != "" {
+		l, err := a.Ledger(ctx, tok, owner, ledger)
+		if err != nil {
+			return types.Task{}, err
+		}
+		if _, err := a.Store.SeriesByPrefix(ctx, l.ID, prefix); err == sql.ErrNoRows {
+			return types.Task{}, a.noSeriesError(ctx, l, prefix)
+		} else if err != nil {
+			return types.Task{}, err
+		}
+	}
 	for _, t := range tasks {
 		if t.Phase != types.PhaseNOW {
 			continue

@@ -181,7 +181,7 @@ func (s *Store) CreateLedger(ctx context.Context, ownerID, slug, title, actor st
 			lid, nil, actor, "ledger", string(payload), fmtTime(t)); err != nil {
 			return err
 		}
-		out = types.Ledger{ID: lid, OwnerID: ownerID, OwnerSlug: ownerSlug, Slug: slug, Title: title, CreatedAt: t}
+		out = types.Ledger{ID: lid, OwnerID: ownerID, OwnerSlug: ownerSlug, Slug: slug, Title: title, CreatedAt: t, DefaultPrefix: "T"}
 		return nil
 	})
 	return out, err
