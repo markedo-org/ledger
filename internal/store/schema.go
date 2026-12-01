@@ -202,4 +202,45 @@ CREATE TABLE IF NOT EXISTS review_links (
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS members (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES owners(id),
+  email TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  UNIQUE(owner_id, email)
+);
+CREATE INDEX IF NOT EXISTS idx_members_email ON members(email);
+
+CREATE TABLE IF NOT EXISTS member_ledgers (
+  member_id TEXT NOT NULL REFERENCES members(id),
+  ledger_id TEXT NOT NULL REFERENCES ledgers(id),
+  role TEXT NOT NULL,
+  PRIMARY KEY (member_id, ledger_id)
+);
+
+CREATE TABLE IF NOT EXISTS member_links (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
+  owner_slug TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_refresh_retired (
+  refresh_hash TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL,
+  retired_at TEXT NOT NULL
+);
 `

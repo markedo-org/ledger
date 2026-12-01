@@ -47,8 +47,10 @@ their work.
 It can:
 
 - create an owner (slug; `max_ledgers` defaults to 1 on create, and `0` on
-  create is treated as 1). Optional `ledger` + `actor` mints that owner's one
-  admin token once, optionally email-bound
+  create is treated as 1). `email` makes that address the owner's first
+  admin member and returns a one-time `sign_in_url` (15 minutes); `ledger`
+  adds the first ledger and returns its `mcp_url`. `actor` additionally mints
+  an admin key once, for self-hosters provisioning from a CLI
 - list and read owners
 - create a ledger under any owner (still subject to that owner's cap)
 - set `max_ledgers` on an owner (`0` means unlimited; negative values are
@@ -62,9 +64,10 @@ It cannot:
 - read, create, claim, or alter tasks in any ledger (API, MCP, or CLI)
 - reset a ledger or change ledger settings (title, DONE retention)
 - list or revoke an owner's tokens
-- mint an admin token for an owner that already exists (403). An owner's admin
-  token is issued once at owner creation. If it is lost, recovery is magic-link
-  sign-in to the email bound at creation, not a host override
+- mint an admin or manage key for an owner that already exists (403). An
+  owner's people are its members; if one loses access, another admin of that
+  owner re-adds them, and a lone admin signs in again by email. Recovery is
+  email sign-in by a member, not a host override
 - open a tenant's board in the HTML UI
 
 Self-hosters set it in env (`LEDGER_OPERATOR_TOKEN`). The Markedo website holds

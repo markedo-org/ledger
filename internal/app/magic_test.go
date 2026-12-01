@@ -75,22 +75,30 @@ func TestMagicLinkRoundTrip(t *testing.T) {
 	if strings.Contains(mailer.body, issued.Plain) {
 		t.Fatal("API token leaked into the email")
 	}
-	i := strings.Index(mailer.body, "lgl_")
+	// An email on a key makes that address a member; sign-in is per person.
+	i := strings.Index(mailer.body, "lgm_")
 	if i < 0 {
-		t.Fatalf("no magic code in body: %s", mailer.body)
+		t.Fatalf("no sign-in code in body: %s", mailer.body)
 	}
 	code := strings.Fields(mailer.body[i:])[0]
 	if !strings.Contains(mailer.body, "http://example.test/login/email?code="+code) {
 		t.Fatalf("link missing: %s", mailer.body)
 	}
-	sess, _, err := a.ConsumeMagicLink(ctx, code)
+	if email, err := a.PeekMemberLink(ctx, code); err != nil || email != "lg@forsberg.eu" {
+		t.Fatalf("peek %q %v", email, err)
+	}
+	sess, _, err := a.ConsumeMemberLink(ctx, code)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sess.Actor != "lg" {
-		t.Fatalf("actor %s", sess.Actor)
+	if sess.Email != "lg@forsberg.eu" || sess.Actor != "lg" {
+		t.Fatalf("session %+v", sess)
 	}
-	if _, _, err := a.ConsumeMagicLink(ctx, code); !errors.Is(err, app.ErrUnauthorized) {
+	x, err := a.SessionAccess(ctx, sess, "markedo")
+	if err != nil || x.Admin || x.RoleOn("meta") != types.RoleWrite {
+		t.Fatalf("member reach %+v %v", x, err)
+	}
+	if _, _, err := a.ConsumeMemberLink(ctx, code); !errors.Is(err, app.ErrUnauthorized) {
 		t.Fatalf("reuse want unauthorized, got %v", err)
 	}
 }

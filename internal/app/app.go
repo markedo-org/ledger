@@ -73,6 +73,9 @@ type App struct {
 	magic                *magicGate
 	ArchiveDoneAfterDays int
 	PurgeDoneAfterDays   int
+	// FetchClient replaces the metadata fetch for OAuth clients. Tests set
+	// it; production fetches over the public internet.
+	FetchClient func(ctx context.Context, clientID string) (OAuthClient, error)
 }
 
 func New(s *store.Store) *App {
@@ -98,6 +101,7 @@ func (a *App) Auth(ctx context.Context, token string) (types.Token, error) {
 	}
 	t, err := a.Store.LookupToken(ctx, token)
 	if err == nil {
+		a.touch(ctx, t)
 		return t, nil
 	}
 	if err != sql.ErrNoRows {
@@ -108,6 +112,9 @@ func (a *App) Auth(ctx context.Context, token string) (types.Token, error) {
 	t, err = a.Store.LookupOAuthAccess(ctx, token, time.Now().UTC())
 	if err == sql.ErrNoRows {
 		return types.Token{}, ErrUnauthorized
+	}
+	if err == nil {
+		a.touch(ctx, t)
 	}
 	return t, err
 }
@@ -463,7 +470,11 @@ func (a *App) Release(ctx context.Context, tok types.Token, owner, ledger, handl
 	// to clear a lease they could already have cleared for anyone else. The
 	// operator is not an admin here and never reaches this code: it cannot
 	// resolve the ledger the task lives in.
-	if live && tok.Role != types.RoleAdmin {
+	l, err := a.Ledger(ctx, tok, owner, ledger)
+	if err != nil {
+		return t, err
+	}
+	if live && !canManage(tok, l) {
 		if t.ClaimedBy != tok.Actor {
 			return t, fmt.Errorf("%w: held by %s", ErrConflict, t.ClaimedBy)
 		}
@@ -800,6 +811,11 @@ func (a *App) SessionFromAPIToken(ctx context.Context, apiToken string) (types.S
 	if err != nil {
 		return types.Session{}, "", err
 	}
+	// A browser session from an hour-long OAuth access token would outlive
+	// it by a week. Sign in as a person instead.
+	if tok.Resource != "" {
+		return types.Session{}, "", ErrUnauthorized
+	}
 	return a.CreateSession(ctx, tok.Actor, "", "", tok.OwnerSlug, tok.LedgerSlug, sessionRole(tok), tok.ID)
 }
 
@@ -841,27 +857,14 @@ func (a *App) requireOwner(tok types.Token, ownerSlug string) error {
 	return nil
 }
 
-// Admin is authority inside one owner, and the operator is not inside any
-// owner. The two used to be the same check, which is how a host-level token
-// came to be able to reset a customer's ledger and revoke their tokens.
-func (a *App) requireAdmin(tok types.Token) error {
-	if tok.Role == types.RoleAdmin {
-		return nil
-	}
-	if tok.IsOperator() {
-		return fmt.Errorf("%w: the operator token provisions owners and ledgers, it is not an admin of this one", ErrForbidden)
-	}
-	return fmt.Errorf("%w: admin role required", ErrForbidden)
-}
-
 // requireProvisioner gates the acts an operator exists to perform: standing up
-// an owner, giving it a ledger, and handing its people tokens. An owner's own
-// admin can do these inside its own tenancy too.
+// an owner and giving it a ledger. An owner's own admin can do these inside
+// its own tenancy too. A ledger-bound admin cannot: it manages one board.
 func (a *App) requireProvisioner(tok types.Token) error {
-	if tok.IsOperator() || tok.Role == types.RoleAdmin {
+	if tok.IsOperator() || tok.OwnerAdmin() {
 		return nil
 	}
-	return fmt.Errorf("%w: admin role required", ErrForbidden)
+	return fmt.Errorf("%w: owner admin role required", ErrForbidden)
 }
 
 func (a *App) requireOperator(tok types.Token) error {
@@ -1004,141 +1007,33 @@ func (a *App) AgentMCPConfig(serverName, tokenPlain string) map[string]any {
 	}
 }
 
+// LedgerMCPConfig is the MCP config for one ledger. Without a key it is a URL
+// and nothing else, safe to commit: the client signs in with OAuth.
+func (a *App) LedgerMCPConfig(owner, ledger, keyPlain string) map[string]any {
+	server := map[string]any{"type": "http", "url": a.LedgerMCPURL(owner, ledger)}
+	if strings.TrimSpace(keyPlain) != "" {
+		server["headers"] = map[string]any{"Authorization": "Bearer " + keyPlain}
+	}
+	return map[string]any{"mcpServers": map[string]any{"task-ledger": server}}
+}
+
 func (a *App) LedgerCreatedView(l types.Ledger, issued *IssuedToken) map[string]any {
-	server := "task-ledger-" + l.Slug
 	plain := ""
 	out := map[string]any{
-		"owner": l.OwnerSlug,
-		"slug":  l.Slug,
-		"title": l.Title,
+		"owner":   l.OwnerSlug,
+		"slug":    l.Slug,
+		"title":   l.Title,
+		"mcp_url": a.LedgerMCPURL(l.OwnerSlug, l.Slug),
 	}
 	if issued != nil {
 		plain = issued.Plain
 		out["token"] = issued.Plain
 		out["actor"] = issued.Token.Actor
 		out["role"] = issued.Token.Role
-		out["note"] = "Ledger-bound write token, shown once. Put it in the MCP server named for this project. Keep the owner admin token in its own server."
+		out["note"] = "Ledger-bound write key, shown once, already in the mcp object. For an agent a person can sign in for, use the mcp_url alone: it connects with OAuth and needs no key."
 	} else {
-		out["note"] = "No token minted. create_token with ledger=" + l.Slug + " and role write, then use the mcp object."
+		out["note"] = "No key minted. Point the agent at mcp_url; it signs in with OAuth. For a headless agent, create_token with ledger=" + l.Slug + "."
 	}
-	out["mcp"] = a.AgentMCPConfig(server, plain)
+	out["mcp"] = a.LedgerMCPConfig(l.OwnerSlug, l.Slug, plain)
 	return out
-}
-
-type CreateTokenInput struct {
-	Actor  string
-	Ledger string // empty: owner-scoped
-	Role   string
-	Email  string
-}
-
-type IssuedToken struct {
-	Token types.Token
-	Plain string
-}
-
-// CreateToken mints a token for an owner that already exists. Creating the
-// owner in the first place goes through issueToken directly, because that one
-// admin token is the whole point of provisioning an owner.
-func (a *App) CreateToken(ctx context.Context, tok types.Token, ownerSlug string, in CreateTokenInput) (IssuedToken, error) {
-	// Without this the rest is theatre: an operator that can mint itself an
-	// admin token for any owner still has root over every tenant, it just
-	// takes one more call. An owner gets its admin token once, when the owner
-	// is created. If that token is lost, the way back is the email bound to
-	// it, not a host-level override.
-	if tok.IsOperator() && strings.EqualFold(strings.TrimSpace(in.Role), types.RoleAdmin) {
-		return IssuedToken{}, fmt.Errorf("%w: the operator token cannot mint an admin token for an existing owner; an owner's admin token is issued once at creation and recovered by email sign-in", ErrForbidden)
-	}
-	return a.issueToken(ctx, tok, ownerSlug, in)
-}
-
-func (a *App) issueToken(ctx context.Context, tok types.Token, ownerSlug string, in CreateTokenInput) (IssuedToken, error) {
-	if err := a.requireProvisioner(tok); err != nil {
-		return IssuedToken{}, err
-	}
-	o, err := a.resolveOwner(ctx, tok, ownerSlug)
-	if err != nil {
-		return IssuedToken{}, err
-	}
-	actor := strings.ToLower(strings.TrimSpace(in.Actor))
-	if !types.ValidActor(actor) {
-		return IssuedToken{}, fmt.Errorf("%w: actor must be lowercase letters, digits, underscore or hyphen", ErrInvalid)
-	}
-	role := strings.ToLower(strings.TrimSpace(in.Role))
-	if role == "" {
-		role = types.RoleWrite
-	}
-	if role != types.RoleWrite && role != types.RoleAdmin && role != types.RoleRead {
-		return IssuedToken{}, fmt.Errorf("%w: role must be write, read, or admin", ErrInvalid)
-	}
-	var ledgerID string
-	if strings.TrimSpace(in.Ledger) != "" {
-		l, err := a.Store.ResolveLedger(ctx, ownerSlug, strings.TrimSpace(in.Ledger))
-		if err == sql.ErrNoRows {
-			return IssuedToken{}, ErrNotFound
-		}
-		if err != nil {
-			return IssuedToken{}, err
-		}
-		if l.OwnerID != o.ID {
-			return IssuedToken{}, ErrForbidden
-		}
-		ledgerID = l.ID
-	}
-	// Owner-wide read would include every ledger under the owner. The point of
-	// the role is to hand one board to a client and not the one next to it.
-	if role == types.RoleRead && ledgerID == "" {
-		return IssuedToken{}, fmt.Errorf("%w: a read token must be bound to one ledger", ErrInvalid)
-	}
-	plain, err := store.NewToken()
-	if err != nil {
-		return IssuedToken{}, err
-	}
-	email, err := NormalizeEmail(in.Email)
-	if err != nil {
-		return IssuedToken{}, err
-	}
-	issued, err := a.Store.CreateToken(ctx, o.ID, actor, ledgerID, role, email, plain)
-	if errors.Is(err, store.ErrConflict) {
-		return IssuedToken{}, fmt.Errorf("%w: email already bound to a token", ErrConflict)
-	}
-	return IssuedToken{Token: issued, Plain: plain}, nil
-}
-
-func (a *App) ListTokens(ctx context.Context, tok types.Token, ownerSlug string) ([]types.TokenInfo, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return nil, err
-	}
-	o, err := a.resolveOwner(ctx, tok, ownerSlug)
-	if err != nil {
-		return nil, err
-	}
-	return a.Store.ListTokens(ctx, o.ID)
-}
-
-// RevokeToken kills a bearer token for good. It refuses to revoke the token
-// making the request, which is not squeamishness: a token cannot be un-revoked
-// and the plaintext is gone, so revoking the one in your own hand locks you out
-// of the owner entirely. Minting the replacement first and revoking with that
-// is the only order that cannot strand you.
-func (a *App) RevokeToken(ctx context.Context, tok types.Token, ownerSlug, tokenID string) (types.TokenInfo, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return types.TokenInfo{}, err
-	}
-	o, err := a.resolveOwner(ctx, tok, ownerSlug)
-	if err != nil {
-		return types.TokenInfo{}, err
-	}
-	tokenID = strings.TrimSpace(tokenID)
-	if tokenID == "" {
-		return types.TokenInfo{}, fmt.Errorf("%w: token id is required", ErrInvalid)
-	}
-	if tokenID == tok.ID {
-		return types.TokenInfo{}, fmt.Errorf("%w: that is the token you are using. Mint the replacement first, then revoke this one with the new token", ErrInvalid)
-	}
-	info, err := a.Store.RevokeToken(ctx, o.ID, tokenID)
-	if err == sql.ErrNoRows {
-		return types.TokenInfo{}, ErrNotFound
-	}
-	return info, err
 }

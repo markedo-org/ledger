@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.29.0
+
+People sign in, agents connect with OAuth, and an agent given a board can run
+it. The model is in `docs/access.md`.
+
+Until now a bearer token was the account. An owner's admin token was shown
+once and was the only way to administer the owner, so losing it locked the
+account: 0.28.0 added series, and the one person entitled to add them could
+not, because their admin token was nowhere to be found and email sign-in
+could not reach the function. Every ledger needed its own MCP server entry
+holding its own secret in every harness's config, rotation meant editing all
+of them, and a stale one failed silently. An agent working a board could not
+add a series to it.
+
+**People.** An owner has members: an email and a role, `admin` over every
+board or `member` with read, write or manage per board. No passwords. Sign in
+with a one-time link; the link opens a confirm page and is spent on Continue,
+because mail scanners open links. Rights are read on every request, so
+removing someone applies at once. Several admins per owner; the last cannot
+be removed. Owner page → People, `/v1/:owner/members`, MCP `put_member` and
+friends, `ledger member`. On first start every live token with an email
+becomes a member with the same reach, once, so existing owners sign in by
+email straight away. After that an email on a key is not a way to sign in.
+
+**Manage.** A new ledger-bound role: everything about one board, its series,
+title and retention, reset, and the keys and agents bound to it. A manager
+mints keys for its own board only, up to manage, and cannot revoke an
+admin's or add people. Series, settings and reset moved from owner admin to
+manage. A legacy admin token bound to one ledger (the bootstrap token) is an
+owner admin, as it effectively always was; a new ledger-scoped admin request
+becomes manage. Demoting a person disconnects the agents they approved that
+now reach further than they do.
+
+**Agents.** Each ledger has its own MCP endpoint, `/{owner}/{ledger}/mcp`, and
+that URL is the whole config: no secret, commit it. The OAuth server that
+served ChatGPT alone now serves any MCP client: Client ID Metadata Documents
+(fetched only from public addresses on 443, no redirects, capped), Dynamic
+Client Registration for public clients, loopback redirects on any port, and
+app schemes such as `cursor://`. The consent screen picks the ledger (fixed
+on a per-ledger endpoint), the role up to the person's own, and the agent's
+name. Access tokens are bound to their endpoint. Refresh tokens rotate, and
+a replayed one revokes the connection. Tool lists follow the role, and
+`set_ledger` lets a manager change title and retention.
+
+**Keys.** Bearer tokens remain for agents nobody can sign in for. They have
+an expiry (90 days by default in the browser, none by default in the API),
+record last use, and are made and revoked on the board's settings page,
+which also shows every connected agent and who approved it.
+
+**Browser.** Settings now has Connect, Agents and keys, Series, General and
+Reset. Creating a board no longer prints a key; it opens its settings with
+the URL to connect with.
+
+**Hosted signup.** `create_owner` with an email makes that address the first
+admin and returns a one-time `sign_in_url` and the ledger's `mcp_url`. It
+mints no token unless an actor is passed. Nobody has proved the address at
+that point, so that link signs in to the new owner only, never to other
+owners the same address belongs to.
+
+Breaking for API clients: `create_ledger` and `create_token` responses name
+the MCP server `task-ledger` and point at the per-ledger URL. Owner-wide
+`/mcp`, existing keys and existing ChatGPT grants keep working.
+
 ## 0.28.0
 
 A ledger can carry more than one series, and an owner admin picks which one is

@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/markedo-org/ledger/internal/cliconfig"
 )
@@ -16,7 +17,7 @@ func MCP(args []string) int {
 		}
 		return mcpPrint(args)
 	}
-	fmt.Fprintln(os.Stderr, "usage: ledger mcp print [--profile name] [--name task-ledger-admin] [--project-dir path] [--write-cursor] [--no-write-cursor]")
+	fmt.Fprintln(os.Stderr, "usage: ledger mcp print [--profile name] [--oauth] [--name task-ledger-admin] [--project-dir path] [--write-cursor] [--no-write-cursor]")
 	return 2
 }
 
@@ -28,6 +29,7 @@ func mcpPrint(args []string) int {
 	projectDir := fs.String("project-dir", "", "repo root or .cursor dir; write mcp.json there")
 	writeCursor := fs.Bool("write-cursor", false, "write ./.cursor/mcp.json even if .cursor is missing")
 	noWriteCursor := fs.Bool("no-write-cursor", false, "never write mcp.json")
+	oauth := fs.Bool("oauth", false, "print the ledger's URL-only config (no secret; the agent signs in with OAuth)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -35,6 +37,30 @@ func mcpPrint(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *oauth {
+		if p.URL == "" || p.Owner == "" || p.Ledger == "" {
+			fmt.Fprintln(os.Stderr, "mcp print --oauth: url, owner and ledger are needed in the profile")
+			return 1
+		}
+		server := *name
+		if server == "" {
+			server = "task-ledger"
+		}
+		raw, _ := json.MarshalIndent(map[string]any{"mcpServers": map[string]any{server: map[string]any{
+			"type": "http",
+			"url":  strings.TrimRight(p.URL, "/") + "/" + p.Owner + "/" + p.Ledger + "/mcp",
+		}}}, "", "  ")
+		fmt.Println(string(raw))
+		wrote, err := maybeWriteCursor(*projectDir, *writeCursor, *noWriteCursor, raw)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if wrote != "" {
+			fmt.Fprintln(os.Stderr, "wrote "+wrote)
+		}
+		return 0
 	}
 	if p.URL == "" || p.Token == "" {
 		fmt.Fprintln(os.Stderr, "mcp print: url and token missing; run ledger init or ledger config set")

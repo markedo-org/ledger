@@ -24,8 +24,8 @@ func Token(args []string) int {
 
 func tokenUsage() int {
 	fmt.Fprintln(os.Stderr, "usage:")
-	fmt.Fprintln(os.Stderr, "  ledger token mint --actor name [--ledger slug] [--role write] [--email you@example.com]")
-	fmt.Fprintln(os.Stderr, "  role is write, read, or admin. read requires --ledger.")
+	fmt.Fprintln(os.Stderr, "  ledger token mint --actor name [--ledger slug] [--role write] [--expires-days 90] [--email you@example.com]")
+	fmt.Fprintln(os.Stderr, "  role is read, write, manage, or admin. read and manage require --ledger; admin is owner-wide.")
 	fmt.Fprintln(os.Stderr, "  ledger token list [--owner slug]")
 	fmt.Fprintln(os.Stderr, "  ledger token revoke --id <token id> [--owner slug]")
 	fmt.Fprintln(os.Stderr)
@@ -103,8 +103,9 @@ func tokenMint(args []string) int {
 	owner := fs.String("owner", "", "owner slug (default from profile)")
 	actor := fs.String("actor", "", "actor name")
 	ledger := fs.String("ledger", "", "bind to this ledger (omit for owner-scoped)")
-	role := fs.String("role", "write", "write, read, or admin")
-	email := fs.String("email", "", "optional email for magic-link")
+	role := fs.String("role", "write", "read, write, manage, or admin")
+	email := fs.String("email", "", "optional: also make this address a member with the same reach")
+	days := fs.Int("expires-days", 0, "days until the key stops working (0 never)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -130,6 +131,9 @@ func tokenMint(args []string) int {
 	}
 	if *email != "" {
 		body["email"] = *email
+	}
+	if *days > 0 {
+		body["expires_in_days"] = *days
 	}
 	out, err := c.do("POST", "/v1/"+*owner+"/tokens", body)
 	if err != nil {

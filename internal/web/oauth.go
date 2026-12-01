@@ -73,7 +73,7 @@ func (s *Server) htmlGate(c *gin.Context) {
 	}
 	owner := c.Param("owner")
 	ledger := strings.TrimSuffix(c.Param("ledger"), ".md")
-	if !sess.Covers(owner, ledger) {
+	if !s.canSee(c, sess, owner, ledger) {
 		s.htmlErr(c, app.ErrForbidden)
 		c.Abort()
 		return
@@ -107,6 +107,9 @@ func (s *Server) page(c *gin.Context, data gin.H) gin.H {
 	data["CSRF"] = s.issueCSRF(c)
 	if sess, ok := s.sessionFrom(c); ok {
 		data["User"] = sess.Actor
+		if sess.Email != "" {
+			data["User"] = sess.Email
+		}
 		data["Operator"] = sess.IsOperator()
 	}
 	data["Magic"] = s.App.MailEnabled()
@@ -120,7 +123,7 @@ func (s *Server) login(c *gin.Context) {
 		return
 	}
 	if next := c.Query("next"); next != "" {
-		s.setCookie(c, nextCookie, safeNext(next), 600)
+		s.setCookie(c, nextCookie, safeNext(next), 1800)
 	}
 	s.renderLogin(c, "")
 }
@@ -276,6 +279,9 @@ func homePath(sess types.Session, next string) string {
 	}
 	if sess.IsOperator() {
 		return "/admin"
+	}
+	if sess.Email != "" {
+		return "/owners"
 	}
 	if sess.OwnerSlug != "" && sess.LedgerSlug != "" {
 		return "/" + sess.OwnerSlug + "/" + sess.LedgerSlug

@@ -27,13 +27,32 @@ func (s *Server) loginEmailPost(c *gin.Context) {
 	if err != nil {
 		log.Printf("magic-link: %v", err)
 	}
-	s.renderLogin(c, "If that address has a token on this ledger, we sent a sign-in link.")
+	s.renderLogin(c, "If that address belongs to someone here, we sent a sign-in link. It works for 15 minutes.")
 }
 
 func (s *Server) loginEmailGet(c *gin.Context) {
 	code := strings.TrimSpace(c.Query("code"))
 	if code == "" {
 		s.renderLogin(c, "That sign-in link is missing its code.")
+		return
+	}
+	// A member link is confirmed with a button, not spent on GET. Mail
+	// scanners and link previews open links; one that a scanner could use up
+	// would never reach the person it was sent to.
+	if strings.HasPrefix(code, "lgm_") {
+		email, err := s.App.PeekMemberLink(c.Request.Context(), code)
+		if err != nil {
+			s.renderLogin(c, "That sign-in link is invalid or has expired. Ask for a new one.")
+			return
+		}
+		c.Status(http.StatusOK)
+		c.Header("Content-Type", "text/html; charset=utf-8")
+		_ = s.tmpl.ExecuteTemplate(c.Writer, "confirm", s.page(c, gin.H{
+			"Title": "Sign in · task-ledger",
+			"Email": email,
+			"Code":  code,
+			"Gate":  true,
+		}))
 		return
 	}
 	_, plain, err := s.App.ConsumeMagicLink(c.Request.Context(), code)
@@ -80,4 +99,28 @@ func (s *Server) reviewPost(c *gin.Context) {
 		"url":                url,
 		"expires_in_seconds": exp,
 	})
+}
+
+func (s *Server) loginEmailConfirm(c *gin.Context) {
+	if !s.checkCSRF(c) {
+		s.renderLogin(c, "That sign-in could not be completed. Open the link from your email again.")
+		return
+	}
+	_, plain, err := s.App.ConsumeMemberLink(c.Request.Context(), c.PostForm("code"))
+	if err != nil {
+		s.renderLogin(c, "That sign-in link is invalid or has expired. Ask for a new one.")
+		return
+	}
+	s.setCookie(c, sessionCookie, plain, int(app.SessionTTL.Seconds()))
+	next := ""
+	if n, err := c.Cookie(nextCookie); err == nil && n != "" {
+		next = n
+		s.setCookie(c, nextCookie, "", -1)
+	}
+	sess, err := s.App.Session(c.Request.Context(), plain)
+	if err != nil {
+		c.Redirect(http.StatusFound, "/owners")
+		return
+	}
+	c.Redirect(http.StatusFound, homePath(sess, next))
 }

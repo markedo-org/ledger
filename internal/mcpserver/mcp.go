@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ const ProtocolRevision = "2025-06-18"
 
 type ctxKey struct{}
 
+type scopeKey struct{}
+
 func Handler(a *app.App) http.Handler {
 	// DisableLocalhostProtection: the SDK's DNS rebinding protection reads a
 	// loopback listener as a local server a browser could be tricked into
@@ -24,20 +27,54 @@ func Handler(a *app.App) http.Handler {
 	// that check refuses every real request with 403. The bearer token below is
 	// the gate that matters here, and it is checked before this handler runs:
 	// it is not a cookie, so a rebinding attack has no way to supply it.
+	return serve(a, func(*http.Request) ledgerScope { return ledgerScope{} })
+}
+
+// LedgerHandler serves /{owner}/{ledger}/mcp: one ledger, its tools scoped
+// to it. The URL is the whole config; it carries no secret.
+func LedgerHandler(a *app.App) http.Handler {
+	return serve(a, func(r *http.Request) ledgerScope {
+		return ledgerScope{Owner: r.PathValue("owner"), Ledger: r.PathValue("ledger")}
+	})
+}
+
+func serve(a *app.App, scopeOf func(*http.Request) ledgerScope) http.Handler {
 	inner := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		tok, _ := r.Context().Value(ctxKey{}).(types.Token)
-		return newServer(a, tok)
+		fixed, _ := r.Context().Value(scopeKey{}).(ledgerScope)
+		return newServer(a, tok, fixed)
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                  true,
 		JSONResponse:               true,
 		DisableLocalhostProtection: true,
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixed := scopeOf(r)
+		resource := a.OAuthResource()
+		if fixed.Owner != "" {
+			resource = a.LedgerMCPURL(fixed.Owner, fixed.Ledger)
+		}
 		tok, err := a.Auth(r.Context(), bearer(r))
+		// An OAuth access token is for the endpoint it was issued for, and
+		// no other (RFC 8707). A key has no audience and works on any
+		// endpoint its own reach covers.
+		if err == nil && tok.Resource != "" && tok.Resource != resource {
+			err = app.ErrUnauthorized
+		}
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", a.WWWAuthenticate())
+			w.Header().Set("WWW-Authenticate", a.WWWAuthenticateFor(resource))
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if fixed.Owner != "" {
+			if _, err := a.Ledger(r.Context(), tok, fixed.Owner, fixed.Ledger); err != nil {
+				status := http.StatusForbidden
+				if errors.Is(err, app.ErrNotFound) {
+					status = http.StatusNotFound
+				}
+				http.Error(w, "this credential does not reach "+fixed.Owner+"/"+fixed.Ledger, status)
+				return
+			}
 		}
 		// The SDK requires Accept to list both application/json and
 		// text/event-stream. Some clients (Cursor included) send only JSON on
@@ -46,7 +83,9 @@ func Handler(a *app.App) http.Handler {
 			r = r.Clone(r.Context())
 			r.Header.Set("Accept", "application/json, text/event-stream")
 		}
-		inner.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, tok)))
+		ctx := context.WithValue(r.Context(), ctxKey{}, tok)
+		ctx = context.WithValue(ctx, scopeKey{}, fixed)
+		inner.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -91,7 +130,7 @@ func registerReadTools(s *mcp.Server, h *host) {
 	}, h.readLive)
 }
 
-func newServer(a *app.App, tok types.Token) *mcp.Server {
+func newServer(a *app.App, tok types.Token, fixed ledgerScope) *mcp.Server {
 	serverVersion := a.Version
 	if serverVersion == "" {
 		serverVersion = "dev"
@@ -99,117 +138,152 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 	var opts *mcp.ServerOptions
 	if tok.Role == types.RoleRead {
 		opts = &mcp.ServerOptions{Instructions: readInstructions}
+	} else {
+		opts = &mcp.ServerOptions{Instructions: instructionsFor(tok, fixed)}
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "task-ledger", Version: serverVersion}, opts)
-	h := &host{app: a, tok: tok}
+	h := &host{app: a, tok: tok, fixed: fixed}
 	if tok.Role == types.RoleRead {
 		registerReadTools(s, h)
 		return s
 	}
+	// The tool list follows the token. An agent sees what it can do, and is
+	// not handed owner or host tools it would only be refused on.
+	operator := tok.IsOperator()
+	ownerAdmin := tok.OwnerAdmin()
+	manager := ownerAdmin || tok.Role == types.RoleManage
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_ledgers",
 		Description: "List ledgers for an owner. Defaults to the token's owner.",
 	}, h.listLedgers)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "create_ledger",
-		Description: "Create a ledger under an owner. Owner admin or operator. Enforces max_ledgers. Creates series T; add more with create_series. Owner admin: mints a ledger-bound write token (shown once) and returns an MCP config named for the project. Operator: pass actor to mint, or use the returned mcp object after create_token.",
-	}, h.createLedger)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "create_token",
-		Description: "Mint a bearer token (plaintext once). Owner admin only; the operator token may mint role write for any owner but cannot mint admin for an owner that already exists. For a project agent, set ledger and role write, and put that token in an MCP server named for the project. Omit ledger for an owner-scoped token; name that MCP server for admin. Optional email binds the token for magic-link sign-in.",
-	}, h.createToken)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "list_tokens",
-		Description: "List every token minted for an owner, live and revoked. Owner admin only. Shows the id, actor, role, ledger binding and email, never the secret. Use it to find the id to revoke.",
-	}, h.listTokens)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "revoke_token",
-		Description: "Revoke a bearer token by id. Owner admin only. Kills any HTML session and any magic or review link standing on it. Irreversible: the plaintext is gone, so a revoked token can never be restored. A token cannot revoke itself, so to rotate, mint the replacement, put it in every config that held the old one, then revoke the old id with the new token.",
-	}, h.revokeToken)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "reset_ledger",
-		Description: "Wipe every task on a ledger and restart every series at 001. Owner admin only. confirm must be exactly owner/ledger. Tokens and the ledger row stay. Write tokens are refused. Irreversible.",
-	}, h.resetLedger)
+	if operator || ownerAdmin {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "create_ledger",
+			Description: "Create a ledger under an owner. Owner admin or operator. Enforces max_ledgers. Creates series T. Returns the ledger's MCP URL (no secret in it: agents connect with OAuth) and, for an owner admin, a ledger-bound write key shown once for a headless agent.",
+		}, h.createLedger)
+	}
+	if operator || manager {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "create_token",
+			Description: "Mint a key (bearer token, plaintext shown once) for an agent nobody can sign in for, such as CI. Owner admin mints anything under the owner; a ledger manager mints read, write or manage keys for its own ledger. Set expires_in_days (0 never). Prefer OAuth for agents a person can approve: point them at the ledger's MCP URL instead.",
+		}, h.createToken)
+	}
+	if manager {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "list_tokens",
+			Description: "List keys and connected agents, live and revoked, with role, last use and expiry. Owner admin sees the whole owner; a ledger manager sees its own ledger. Never shows a secret.",
+		}, h.listTokens)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "revoke_token",
+			Description: "Revoke a key or disconnect an agent by id. Owner admin, or manage on the ledger the key is bound to. Irreversible. A token cannot revoke itself: mint the replacement first.",
+		}, h.revokeToken)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "reset_ledger",
+			Description: "Wipe every task on a ledger and restart every series at 001. Needs manage on the ledger. confirm must be exactly owner/ledger. Keys, agents and settings stay. Irreversible.",
+		}, h.resetLedger)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "create_series",
+			Description: "Add a one-letter series to a ledger, numbered from 001. Needs manage on the ledger. At most five series per ledger. default=true also makes it the series a create_task or next_task without prefix uses. Cannot be undone: tasks cannot be deleted, so a mistaken series stays.",
+		}, h.createSeries)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_default_series",
+			Description: "Set which existing series a create_task or next_task without prefix uses. Needs manage on the ledger. Existing tasks keep their handles.",
+		}, h.setDefaultSeries)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_ledger",
+			Description: "Change a ledger's title and DONE retention. Needs manage on the ledger. archive_done_after_days hides DONE from the default list (0 never); purge_done_after_days deletes DONE for good (0 never) and must be at least the archive value. Purge is the one setting that destroys work later, quietly: set it only when the humans asked.",
+		}, h.setLedger)
+	}
+	if ownerAdmin {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "list_members",
+			Description: "List the people in the owner: email, admin or member, and each member's role per ledger. Owner admin only.",
+		}, h.listMembers)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "put_member",
+			Description: "Add a person by email or change what they reach. Owner admin only. role admin or member with no ledger sets their owner role; ledger plus role read, write or manage sets that ledger, and an empty role takes it away. New people get a sign-in link by email when mail is on. Adding someone is outward-facing: do it only when a human asked.",
+		}, h.putMember)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "remove_member",
+			Description: "Remove a person from the owner. Owner admin only. Their browser sessions end and agents they approved are disconnected; keys they created stay. The last admin cannot be removed.",
+		}, h.removeMember)
+	}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_series",
 		Description: "List a ledger's series (the letter in front of a handle, as in M-001), the next handle each will allocate, and the default series a create_task without prefix lands in.",
 	}, h.listSeries)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "create_series",
-		Description: "Add a one-letter series to a ledger, numbered from 001. Owner admin only. At most five series per ledger. default=true also makes it the series a create_task or next_task without prefix uses. Cannot be undone: tasks cannot be deleted, so a mistaken series stays.",
-	}, h.createSeries)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_default_series",
-		Description: "Set which existing series a create_task or next_task without prefix uses. Owner admin only. Existing tasks keep their handles.",
-	}, h.setDefaultSeries)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "create_owner",
-		Description: "Create an owner. Operator token only. Optional first ledger and actor mints an owner-scoped admin token (plaintext once), not a ledger-bound token. Default max_ledgers is 1. For project agents, create_token with ledger set and role write.",
-	}, h.createOwner)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_max_ledgers",
-		Description: "Set max_ledgers on an owner. Operator token only. 0 means unlimited. Extra newest ledgers become read-only when the cap is below the current count.",
-	}, h.setMaxLedgers)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "list_tasks",
-		Description: "List tasks in a ledger (handle, title, phase, size, tags, claimant). Thin index only: get_task before you act. Default list hides DONE older than archive_done_after_days (7 unless the ledger overrides). Pass done=true for every DONE task, and only those. Pass tag to keep tasks with that slug. get_task still loads a hidden handle. Do not delete DONE tasks.",
-	}, h.listTasks)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "get_task",
-		Description: "Get one task by handle (T-001), including body, notes, checks, and claim state. Does not return claim_id. Use this before acting. list_tasks is only an index.",
-	}, h.getTask)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "create_task",
-		Description: "Create a task. Allocates the next handle in the series: prefix if given, else the ledger's default series (T unless an owner admin changed it). The series must already exist; list_series shows them, and an unknown prefix is refused rather than created. Always send idempotency_key. Optional tags: at most three lowercase slugs. Does not claim the task. A create cannot be undone: there is no delete, so a task made by mistake is closed with evidence saying so. The title can be corrected with set_title.",
-	}, h.createTask)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "claim_task",
-		Description: "Claim a task with a lease (default 30 minutes). Returns claim_id once. Keep it in this chat and pass it on heartbeat, re-claim, release, close, phase, checks, and tags while the lease is live. steal=true with a reason takes a live claim and issues a new claim_id. Use it on your own actor too when the claim_id is gone, for example after this chat was compacted.",
-	}, h.claimTask)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "next_task",
-		Description: "Atomically claim the next eligible NOW task in the series: prefix if given, else the ledger's default series. Returns claim_id once. Keep it in this chat. Prefer this over listing then claiming.",
-	}, h.nextTask)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "add_note",
-		Description: "Append a note to a task. Notes are append-only; two agents can both write without clobbering.",
-	}, h.addNote)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_check",
-		Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Ticks or unticks sub-checkboxes. Identify by n (1-based, from get_task), by ns for several at once, or by exact body text. All checks must be ticked before close_task.",
-	}, h.setCheck)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_title",
-		Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Corrects a task's title. The old title is kept in the event log. Use it to fix a title written by mistake, not to repurpose a task into a different piece of work: create a new one for that, since a create cannot be undone.",
-	}, h.setTitle)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_tags",
-		Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Replaces the tags on a task. Tags are lowercase slugs, at most three, and an empty list clears them. A tag is a filter, not a ledger.",
-	}, h.setTags)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "set_phase",
-		Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Moves a task between NOW, NEXT, LATER, GATED, PARKED. Moving later requires a reason. A fourth deferral is refused unless you pass force. Closing is close_task, not this.",
-	}, h.setPhase)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "close_task",
-		Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Closes a task. Evidence is required (commit, query result, or observed behaviour) and all checks must be ticked. Your actor is recorded as the closer.",
-	}, h.closeTask)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "verify_task",
-		Description: "Mark a task as verified now. Use after reviewing a closed or standing task. Does not close it. Your actor is recorded as the verifier and shown on the board, so verifying your own work is allowed but visible; prefer a different actor from the one that did the work.",
-	}, h.verify)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "heartbeat_task",
-		Description: "Extend the current actor's lease. Pass claim_id from claim_task or next_task.",
-	}, h.heartbeat)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "release_task",
-		Description: "Drop this chat's claim so another agent can take the task. Pass claim_id. An owner admin token can release any live lease without it.",
-	}, h.release)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "review_url",
-		Description: "Mint a one-time URL that signs a browser into the HTML board as this token. Open it for the human. The session carries the same role as the token that minted it, so a link minted from an admin token can change ledger settings: mint from a write token when the reader should only look. Do not paste the bearer token. Do not put the URL in a task note. The link works once and expires in 15 minutes. Write tokens may mint.",
-	}, h.reviewURL)
+	if operator {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "create_owner",
+			Description: "Create an owner. Operator token only. Optional first ledger and actor mints an owner-scoped admin token (plaintext once), not a ledger-bound token. Default max_ledgers is 1. For project agents, create_token with ledger set and role write.",
+		}, h.createOwner)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_max_ledgers",
+			Description: "Set max_ledgers on an owner. Operator token only. 0 means unlimited. Extra newest ledgers become read-only when the cap is below the current count.",
+		}, h.setMaxLedgers)
+	}
+	if !operator {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "list_tasks",
+			Description: "List tasks in a ledger (handle, title, phase, size, tags, claimant). Thin index only: get_task before you act. Default list hides DONE older than archive_done_after_days (7 unless the ledger overrides). Pass done=true for every DONE task, and only those. Pass tag to keep tasks with that slug. get_task still loads a hidden handle. Do not delete DONE tasks.",
+		}, h.listTasks)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "get_task",
+			Description: "Get one task by handle (T-001), including body, notes, checks, and claim state. Does not return claim_id. Use this before acting. list_tasks is only an index.",
+		}, h.getTask)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "create_task",
+			Description: "Create a task. Allocates the next handle in the series: prefix if given, else the ledger's default series (T unless an owner admin changed it). The series must already exist; list_series shows them, and an unknown prefix is refused rather than created. Always send idempotency_key. Optional tags: at most three lowercase slugs. Does not claim the task. A create cannot be undone: there is no delete, so a task made by mistake is closed with evidence saying so. The title can be corrected with set_title.",
+		}, h.createTask)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "claim_task",
+			Description: "Claim a task with a lease (default 30 minutes). Returns claim_id once. Keep it in this chat and pass it on heartbeat, re-claim, release, close, phase, checks, and tags while the lease is live. steal=true with a reason takes a live claim and issues a new claim_id. Use it on your own actor too when the claim_id is gone, for example after this chat was compacted.",
+		}, h.claimTask)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "next_task",
+			Description: "Atomically claim the next eligible NOW task in the series: prefix if given, else the ledger's default series. Returns claim_id once. Keep it in this chat. Prefer this over listing then claiming.",
+		}, h.nextTask)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "add_note",
+			Description: "Append a note to a task. Notes are append-only; two agents can both write without clobbering.",
+		}, h.addNote)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_check",
+			Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Ticks or unticks sub-checkboxes. Identify by n (1-based, from get_task), by ns for several at once, or by exact body text. All checks must be ticked before close_task.",
+		}, h.setCheck)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_title",
+			Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Corrects a task's title. The old title is kept in the event log. Use it to fix a title written by mistake, not to repurpose a task into a different piece of work: create a new one for that, since a create cannot be undone.",
+		}, h.setTitle)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_tags",
+			Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Replaces the tags on a task. Tags are lowercase slugs, at most three, and an empty list clears them. A tag is a filter, not a ledger.",
+		}, h.setTags)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "set_phase",
+			Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Moves a task between NOW, NEXT, LATER, GATED, PARKED. Moving later requires a reason. A fourth deferral is refused unless you pass force. Closing is close_task, not this.",
+		}, h.setPhase)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "close_task",
+			Description: "Pass claim_id whenever the task is claimed; the call is refused without it. Closes a task. Evidence is required (commit, query result, or observed behaviour) and all checks must be ticked. Your actor is recorded as the closer.",
+		}, h.closeTask)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "verify_task",
+			Description: "Mark a task as verified now. Use after reviewing a closed or standing task. Does not close it. Your actor is recorded as the verifier and shown on the board, so verifying your own work is allowed but visible; prefer a different actor from the one that did the work.",
+		}, h.verify)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "heartbeat_task",
+			Description: "Extend the current actor's lease. Pass claim_id from claim_task or next_task.",
+		}, h.heartbeat)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "release_task",
+			Description: "Drop this chat's claim so another agent can take the task. Pass claim_id. An owner admin token can release any live lease without it.",
+		}, h.release)
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "review_url",
+			Description: "Mint a one-time URL that signs a browser into the HTML board as this token. Open it for the human. The session carries the same role as the token that minted it, so a link minted from an admin token can change ledger settings: mint from a write token when the reader should only look. Do not paste the bearer token. Do not put the URL in a task note. The link works once and expires in 15 minutes. Write tokens may mint.",
+		}, h.reviewURL)
+	}
 	s.AddResource(&mcp.Resource{
 		URI:         "ledger://live",
 		Name:        "Live ledger snapshot",
@@ -220,11 +294,22 @@ func newServer(a *app.App, tok types.Token) *mcp.Server {
 }
 
 type host struct {
-	app *app.App
-	tok types.Token
+	app   *app.App
+	tok   types.Token
+	fixed ledgerScope
 }
 
+// ledgerScope is the ledger a per-ledger endpoint (/owner/ledger/mcp) serves.
+// Empty on the owner-wide /mcp.
+type ledgerScope struct{ Owner, Ledger string }
+
 func (h *host) scope(ctx context.Context, owner, ledger string) (string, string, error) {
+	if h.fixed.Owner != "" {
+		if (owner != "" && owner != h.fixed.Owner) || (ledger != "" && ledger != h.fixed.Ledger) {
+			return "", "", fmtErr("this MCP endpoint serves " + h.fixed.Owner + "/" + h.fixed.Ledger + " only")
+		}
+		return h.fixed.Owner, h.fixed.Ledger, nil
+	}
 	if owner == "" {
 		owner = h.tok.OwnerSlug
 	}
@@ -251,6 +336,9 @@ func (h *host) scope(ctx context.Context, owner, ledger string) (string, string,
 }
 
 func (h *host) ownerScope(owner string) (string, error) {
+	if owner == "" {
+		owner = h.fixed.Owner
+	}
 	if owner == "" {
 		owner = h.tok.OwnerSlug
 	}
@@ -315,11 +403,12 @@ func (h *host) createLedger(ctx context.Context, _ *mcp.CallToolRequest, in crea
 }
 
 type createTokenIn struct {
-	Owner  string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
-	Actor  string `json:"actor" jsonschema:"Actor name baked into the token, for example batty"`
-	Ledger string `json:"ledger,omitempty" jsonschema:"Bind to this ledger. Omit for an owner-scoped token."`
-	Role   string `json:"role,omitempty" jsonschema:"write, read, or admin. Default write. read must set ledger."`
-	Email  string `json:"email,omitempty" jsonschema:"Optional email for magic-link sign-in. One token per address."`
+	Owner         string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Actor         string `json:"actor" jsonschema:"Agent name baked into the key, for example ci-meridian"`
+	Ledger        string `json:"ledger,omitempty" jsonschema:"Bind to this ledger. A ledger manager can only use its own. Omit for an owner-wide key (owner admin only)."`
+	Role          string `json:"role,omitempty" jsonschema:"read, write, manage, or admin. Default write. read and manage must set ledger; admin is owner-wide."`
+	Email         string `json:"email,omitempty" jsonschema:"Optional. Also makes this address a member with the same reach, so a person can sign in by email."`
+	ExpiresInDays int    `json:"expires_in_days,omitempty" jsonschema:"Days until the key stops working. 0 or omitted: never."`
 }
 
 func (h *host) createToken(ctx context.Context, _ *mcp.CallToolRequest, in createTokenIn) (*mcp.CallToolResult, map[string]any, error) {
@@ -327,7 +416,10 @@ func (h *host) createToken(ctx context.Context, _ *mcp.CallToolRequest, in creat
 	if err != nil {
 		return nil, nil, err
 	}
-	issued, err := h.app.CreateToken(ctx, h.tok, owner, app.CreateTokenInput{Actor: in.Actor, Ledger: in.Ledger, Role: in.Role, Email: in.Email})
+	if in.Ledger == "" && h.fixed.Ledger != "" {
+		in.Ledger = h.fixed.Ledger
+	}
+	issued, err := h.app.CreateToken(ctx, h.tok, owner, app.CreateTokenInput{Actor: in.Actor, Ledger: in.Ledger, Role: in.Role, Email: in.Email, ExpiresInDays: in.ExpiresInDays})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -338,9 +430,13 @@ func (h *host) createToken(ctx context.Context, _ *mcp.CallToolRequest, in creat
 	}
 	if issued.Token.LedgerSlug != "" {
 		out["ledger"] = issued.Token.LedgerSlug
-		out["note"] = "Ledger-bound. Name this MCP server for the project. Do not reuse the owner admin token here."
+		out["mcp"] = h.app.LedgerMCPConfig(issued.Token.OwnerSlug, issued.Token.LedgerSlug, issued.Plain)
+		out["note"] = "Ledger-bound key, shown once. Store it where the agent reads its config, never in git."
 	} else {
-		out["note"] = "Owner-scoped. Name this MCP server for admin. For a project-only agent, mint again with ledger set and role write."
+		out["note"] = "Owner-wide key, shown once. Keep it for an agent that runs the whole owner."
+	}
+	if issued.Token.ExpiresAt != nil {
+		out["expires_at"] = issued.Token.ExpiresAt.Format(time.RFC3339)
 	}
 	if issued.Token.Email != "" {
 		out["email"] = issued.Token.Email
@@ -379,6 +475,19 @@ func (h *host) listTokens(ctx context.Context, _ *mcp.CallToolRequest, in listTo
 		}
 		if t.RevokedAt != nil {
 			row["revoked_at"] = t.RevokedAt.Format(time.RFC3339)
+		}
+		row["kind"] = t.Kind
+		if t.ClientName != "" {
+			row["client"] = t.ClientName
+		}
+		if t.CreatedBy != "" {
+			row["created_by"] = t.CreatedBy
+		}
+		if t.LastUsedAt != nil {
+			row["last_used_at"] = t.LastUsedAt.Format(time.RFC3339)
+		}
+		if t.ExpiresAt != nil {
+			row["expires_at"] = t.ExpiresAt.Format(time.RFC3339)
 		}
 		out = append(out, row)
 	}
@@ -977,4 +1086,96 @@ func taskMap(t types.Task) map[string]any {
 		m["claim_id"] = t.ClaimID
 	}
 	return m
+}
+
+type setLedgerIn struct {
+	Owner                string  `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Ledger               string  `json:"ledger,omitempty" jsonschema:"Ledger slug. Required when the token covers several ledgers."`
+	Title                *string `json:"title,omitempty" jsonschema:"Display title. Empty string shows only the slug."`
+	ArchiveDoneAfterDays *int    `json:"archive_done_after_days,omitempty" jsonschema:"Days before DONE leaves the default list. 0 never."`
+	PurgeDoneAfterDays   *int    `json:"purge_done_after_days,omitempty" jsonschema:"Days before DONE is deleted for good. 0 never."`
+}
+
+func (h *host) setLedger(ctx context.Context, _ *mcp.CallToolRequest, in setLedgerIn) (*mcp.CallToolResult, map[string]any, error) {
+	owner, ledger, err := h.scope(ctx, in.Owner, in.Ledger)
+	if err != nil {
+		return nil, nil, err
+	}
+	l, err := h.app.PatchLedger(ctx, h.tok, owner, ledger, in.Title, in.ArchiveDoneAfterDays, in.PurgeDoneAfterDays)
+	if err != nil {
+		return nil, nil, err
+	}
+	archive, purge := h.app.EffectiveRetention(l)
+	return nil, map[string]any{
+		"owner": l.OwnerSlug, "ledger": l.Slug, "title": l.Title,
+		"archive_done_after_days": archive, "purge_done_after_days": purge,
+		"default_prefix": l.Prefix(),
+	}, nil
+}
+
+// instructionsFor tells a connected agent what it is and what it may do.
+func instructionsFor(tok types.Token, fixed ledgerScope) string {
+	where := "this owner's ledgers"
+	if fixed.Owner != "" {
+		where = fixed.Owner + "/" + fixed.Ledger
+	} else if tok.LedgerSlug != "" {
+		where = tok.OwnerSlug + "/" + tok.LedgerSlug
+	}
+	role := tok.Role
+	if tok.OwnerAdmin() {
+		role = "owner admin"
+	}
+	return "task-ledger: a shared task board for agents. You are " + tok.Actor + " with role " + role + " on " + where +
+		". Prefer next_task over list-then-claim, keep the claim_id it returns, pass idempotency_key on create_task, and close with evidence. list_tasks is an index: get_task before you act."
+}
+
+type listMembersIn struct {
+	Owner string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+}
+
+func (h *host) listMembers(ctx context.Context, _ *mcp.CallToolRequest, in listMembersIn) (*mcp.CallToolResult, map[string]any, error) {
+	owner, err := h.ownerScope(in.Owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	list, err := h.app.ListMembers(ctx, h.tok, owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, map[string]any{"owner": owner, "members": list}, nil
+}
+
+type putMemberIn struct {
+	Owner  string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Email  string `json:"email" jsonschema:"The person's email address"`
+	Ledger string `json:"ledger,omitempty" jsonschema:"Ledger slug for a per-ledger role. Omit to set the owner role."`
+	Role   string `json:"role,omitempty" jsonschema:"With ledger: read, write, manage, or empty to remove. Without: admin or member."`
+}
+
+func (h *host) putMember(ctx context.Context, _ *mcp.CallToolRequest, in putMemberIn) (*mcp.CallToolResult, map[string]any, error) {
+	owner, err := h.ownerScope(in.Owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := h.app.PutMember(ctx, h.tok, owner, app.MemberInput{Email: in.Email, Ledger: in.Ledger, Role: in.Role})
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, map[string]any{"member": m}, nil
+}
+
+type removeMemberIn struct {
+	Owner string `json:"owner,omitempty" jsonschema:"Owner slug. Defaults to the token's owner."`
+	Email string `json:"email" jsonschema:"The person's email address"`
+}
+
+func (h *host) removeMember(ctx context.Context, _ *mcp.CallToolRequest, in removeMemberIn) (*mcp.CallToolResult, map[string]any, error) {
+	owner, err := h.ownerScope(in.Owner)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := h.app.RemoveMember(ctx, h.tok, owner, in.Email); err != nil {
+		return nil, nil, err
+	}
+	return nil, map[string]any{"removed": in.Email}, nil
 }

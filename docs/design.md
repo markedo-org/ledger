@@ -7,8 +7,9 @@ Settled 2026-08-12. Longer reasoning lives in the Markedo meta-repo at
 
 A server. Same binary self-hosted or hosted. Four agents point at one URL.
 Owner slug, then ledgers as projects (`markedo/dispatch`). Default series `T`,
-handles `T-001`…, one-letter prefix, at most five series. An owner admin adds
-a series and picks the default one; agents never mint one. Actor is who did it
+handles `T-001`…, one-letter prefix, at most five series. Anyone with manage
+on the ledger adds a series and picks the default; passing an unknown prefix
+never creates one. Actor is who did it
 and is not the series.
 
 ## Interfaces
@@ -32,7 +33,8 @@ URLs:
 
 Auth: browser session from a bearer token (the identity) or optional GitHub
 OAuth. A bearer token is enough to dogfood and to self-host. API and MCP use
-`Authorization: Bearer`. No API keys in query strings. No user table.
+`Authorization: Bearer`. No API keys in query strings. People are members
+(an email and a role, no password) since 0.29; see `docs/access.md`.
 
 ## Semantics that cannot wait
 

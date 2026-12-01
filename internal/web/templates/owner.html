@@ -3,7 +3,7 @@
 <header class="mast">
   <h1 class="brand">{{template "mark"}}{{.Owner}}</h1>
   <div class="meta">task-ledger · owner {{template "appearance"}}</div>
-  <p>Boards under this owner. Open one to read the live list. Agents write through the API.</p>
+  <p>Boards under this owner. Open one to read the live list. Agents work through MCP.</p>
   {{if .MaxLedgers}}
   <p class="tally" aria-label="Ledger capacity">
     <span><strong>{{.Used}}</strong> of <strong>{{.MaxLedgers}}</strong> in use</span>
@@ -31,9 +31,9 @@
   </form>
   {{else if and (not .SignedIn) .Unused}}
   <p class="mast-actions"><a href="/login?next=/{{.Owner}}">Sign in</a> to create a ledger.</p>
-  {{else if and .SiteURL .MaxLedgers (not .Unused)}}
+  {{else if and .Admin .SiteURL .MaxLedgers (not .Unused)}}
   <p class="mast-actions"><a href="{{.SiteURL}}/billing">Add capacity</a></p>
-  {{else if and .MaxLedgers (not .Unused)}}
+  {{else if and .Admin .MaxLedgers (not .Unused)}}
   <p class="mast-actions">This cap is full. Raise max_ledgers on the host to add another board.</p>
   {{end}}
 </header>
@@ -48,12 +48,12 @@
         <span class="handle">{{.Slug}}</span>
         <span class="row-main">
           <span class="title">{{.Title}}</span>
-          {{if .Frozen}}<span class="row-meta">read-only</span>{{end}}
+          {{if or .Frozen .Role}}<span class="row-meta">{{if .Frozen}}read-only{{if .Role}} · {{end}}{{end}}{{.Role}}</span>{{end}}
         </span>
         {{else}}
         <span class="row-main">
           <span class="title">{{.Slug}}</span>
-          {{if or .Frozen $.CanManage (eq $.SessionLedger .Slug)}}<span class="row-meta">{{if .Frozen}}read-only{{if or $.CanManage (eq $.SessionLedger .Slug)}} · {{end}}{{end}}{{if or $.CanManage (eq $.SessionLedger .Slug)}}No title yet{{end}}</span>{{end}}
+          {{if or .Frozen .Role}}<span class="row-meta">{{if .Frozen}}read-only{{if .Role}} · {{end}}{{end}}{{.Role}}</span>{{end}}
         </span>
         {{end}}
       </a>
@@ -64,6 +64,55 @@
 </ol>
 {{else}}
 <p class="empty">No ledgers yet.</p>
+{{end}}
+
+{{if .Admin}}
+<h2 class="section" id="members">People</h2>
+<p>People sign in with a link sent to their address. Admins run every board and can add people; members reach the boards you give them.</p>
+<table class="keys">
+  <thead><tr><th>Email</th><th>Access</th><th></th></tr></thead>
+  <tbody>
+  {{range .Members}}
+  <tr>
+    <td class="mono">{{.Email}}</td>
+    <td>{{if eq .Role "admin"}}admin, every board{{else}}{{range $slug, $role := .Ledgers}}<span class="mono">{{$slug}}</span> {{$role}} {{else}}no boards{{end}}{{end}}</td>
+    <td>{{if ne .Email $.Me}}<form class="inline" method="post" action="/{{$.Owner}}/members"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="remove"><button type="submit" name="email" value="{{.Email}}">Remove</button></form>{{else}}you{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+<form class="settings" method="post" action="/{{.Owner}}/members">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <fieldset>
+    <legend>Add a person, or change what they reach</legend>
+    <div class="field">
+      <label for="member-email">Email</label>
+      <input id="member-email" name="email" type="email" required autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="member-access">Access</label>
+      <select id="member-access" name="access">
+        <option value="ledger" selected>one board</option>
+        <option value="admin">admin of {{.Owner}}</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="member-ledger">Board and role (for one board)</label>
+      <div class="field-inline">
+        <select id="member-ledger" name="ledger">
+          {{range .Ledgers}}<option value="{{.Slug}}">{{.Slug}}</option>{{end}}
+        </select>
+        <select name="role">
+          <option value="write" selected>write</option>
+          <option value="read">read</option>
+          <option value="manage">manage</option>
+          <option value="">remove from this board</option>
+        </select>
+      </div>
+    </div>
+    <button type="submit">Save</button>
+  </fieldset>
+</form>
 {{end}}
 {{template "foot" .}}
 {{end}}

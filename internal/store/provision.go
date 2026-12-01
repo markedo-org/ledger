@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markedo-org/ledger/internal/types"
@@ -188,6 +189,19 @@ func (s *Store) CreateLedger(ctx context.Context, ownerID, slug, title, actor st
 }
 
 func (s *Store) CreateToken(ctx context.Context, ownerID, actor, ledgerID, role, email, plain string) (types.Token, error) {
+	return s.CreateTokenWith(ctx, TokenParams{OwnerID: ownerID, Actor: actor, LedgerID: ledgerID, Role: role, Email: email, Plain: plain})
+}
+
+// TokenParams is everything a bearer row records. MemberID is the person who
+// created it, ExpiresAt nil means it does not expire.
+type TokenParams struct {
+	OwnerID, Actor, LedgerID, Role, Email, Plain string
+	MemberID                                     string
+	ExpiresAt                                    *time.Time
+}
+
+func (s *Store) CreateTokenWith(ctx context.Context, p TokenParams) (types.Token, error) {
+	ownerID, actor, ledgerID, role, email, plain := p.OwnerID, p.Actor, p.LedgerID, p.Role, p.Email, p.Plain
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var tok types.Token
@@ -224,8 +238,12 @@ func (s *Store) CreateToken(ctx context.Context, ownerID, actor, ledgerID, role,
 		} else {
 			ledger = ledgerID
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tokens(id, token_hash, actor, owner_id, ledger_id, role, email, created_at) VALUES (?,?,?,?,?,?,?,?)`,
-			id, HashToken(plain), actor, ownerID, ledger, role, email, fmtTime(t)); err != nil {
+		exp := ""
+		if p.ExpiresAt != nil {
+			exp = fmtTime(*p.ExpiresAt)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tokens(id, token_hash, actor, owner_id, ledger_id, role, email, created_at, member_id, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			id, HashToken(plain), actor, ownerID, ledger, role, email, fmtTime(t), p.MemberID, exp); err != nil {
 			return err
 		}
 		if ledgerID != "" {
@@ -245,6 +263,8 @@ func (s *Store) CreateToken(ctx context.Context, ownerID, actor, ledgerID, role,
 			Role:       role,
 			Email:      email,
 			CreatedAt:  t,
+			MemberID:   p.MemberID,
+			ExpiresAt:  p.ExpiresAt,
 		}
 		return nil
 	})

@@ -3,9 +3,125 @@
 <header class="mast">
   <h1 class="brand">{{template "mark"}}<a href="/{{.Owner}}">{{.Owner}}</a>/<a href="/{{.Owner}}/{{.Ledger}}">{{.Ledger}}</a></h1>
   <div class="meta">task-ledger · settings {{template "appearance"}}</div>
-  <p>What this board is called, and how long DONE stays on the default list.</p>
+  <p>Everything about this board. Anyone or anything with <strong>manage</strong> on it can change this, here or through the API and MCP.</p>
 </header>
 {{if .Message}}<p class="flash" role="status">{{.Message}}</p>{{end}}
+
+{{if .NewKey}}
+<h2 class="section">New key for {{.NewKeyActor}}</h2>
+<p>Shown once. Store it where the agent reads its config, never in git.</p>
+<pre class="secret"><code>{{.NewKey}}</code></pre>
+<p class="hint">MCP config with the key in it:</p>
+<pre class="config"><code>{{.NewKeyConfig}}</code></pre>
+{{end}}
+
+<h2 class="section" id="connect">Connect an agent</h2>
+<p>Point the agent at this URL. It has no secret in it, so the config can be committed with the project. The first time, the agent's app opens a browser and you approve it here, choosing what it may do.</p>
+<pre class="config"><code>{{.MCPURL}}</code></pre>
+<details class="howto">
+  <summary>Config for Claude Code, Cursor, Codex, OpenClaw</summary>
+  <p><strong>Claude Code</strong> <code>.mcp.json</code> and <strong>Cursor</strong> <code>.cursor/mcp.json</code>:</p>
+<pre class="config"><code>{{.MCPConfig}}</code></pre>
+  <p>Then sign in: Claude Code <code>/mcp</code> → task-ledger → Authenticate. Cursor: Settings → MCP → Connect.</p>
+  <p><strong>Codex</strong> <code>~/.codex/config.toml</code>:</p>
+<pre class="config"><code>[mcp_servers.task-ledger]
+url = "{{.MCPURL}}"</code></pre>
+  <p>Then <code>codex mcp login task-ledger</code>.</p>
+  <p><strong>OpenClaw</strong>: add a server <code>task-ledger</code> with this URL and <code>"auth": "oauth"</code> in <code>~/.openclaw/openclaw.json</code>, then <code>openclaw mcp login task-ledger</code>.</p>
+  <p>An agent with nobody to click Approve (CI, a server) uses a key instead: create one below.</p>
+</details>
+{{if not .OAuth}}<p class="notice">OAuth is off on this server because <code>LEDGER_PUBLIC_URL</code> is not set. Agents connect with keys until it is.</p>{{end}}
+
+<h2 class="section" id="agents">Agents and keys</h2>
+{{if .Keys}}
+<table class="keys">
+  <thead><tr><th>Name</th><th>Kind</th><th>Role</th><th>Last used</th><th>Expires</th><th>Approved by</th><th></th></tr></thead>
+  <tbody>
+  {{range .Keys}}
+  <tr>
+    <td class="mono">{{.Actor}}</td>
+    <td>{{.Label}}</td>
+    <td class="mono">{{.Role}}</td>
+    <td>{{.LastUsed}}</td>
+    <td>{{if .Expires}}{{.Expires}}{{else}}never{{end}}</td>
+    <td>{{.CreatedBy}}</td>
+    <td>{{if not .Self}}<form class="inline" method="post" action="/{{$.Owner}}/{{$.Ledger}}/settings/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" name="revoke" value="{{.ID}}">{{if eq .Kind "agent"}}Disconnect{{else}}Revoke{{end}}</button></form>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="empty">Nothing is connected to this board yet.</p>
+{{end}}
+<form class="settings" method="post" action="/{{.Owner}}/{{.Ledger}}/settings/keys">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <fieldset>
+    <legend>New key, for an agent nobody can sign in for</legend>
+    <div class="field">
+      <label for="key-actor">Agent name</label>
+      <input id="key-actor" name="actor" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}" autocomplete="off" placeholder="ci-{{.Ledger}}">
+    </div>
+    <div class="field">
+      <label for="key-role">Role</label>
+      <select id="key-role" name="role">
+        <option value="write" selected>write: work tasks</option>
+        <option value="read">read: look only</option>
+        <option value="manage">manage: run this board</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="key-exp">Expires</label>
+      <select id="key-exp" name="expires_in_days">
+        <option value="30">in 30 days</option>
+        <option value="90" selected>in 90 days</option>
+        <option value="365">in a year</option>
+        <option value="0">never</option>
+      </select>
+    </div>
+    <button type="submit">Create key</button>
+  </fieldset>
+</form>
+{{if .OldKeys}}
+<details class="howto">
+  <summary>Revoked and expired ({{len .OldKeys}})</summary>
+  <table class="keys">
+    <tbody>
+    {{range .OldKeys}}<tr class="dead"><td class="mono">{{.Actor}}</td><td>{{.Label}}</td><td class="mono">{{.Role}}</td><td>{{if .Revoked}}revoked{{else}}expired{{end}}</td></tr>{{end}}
+    </tbody>
+  </table>
+</details>
+{{end}}
+
+<h2 class="section" id="series">Series</h2>
+<p>The letter in front of a handle. New tasks land in the default series unless the agent passes a prefix.</p>
+<table class="keys">
+  <thead><tr><th>Series</th><th>Next</th><th></th></tr></thead>
+  <tbody>
+  {{range .Series}}
+  <tr>
+    <td class="mono">{{.Prefix}}-</td>
+    <td class="mono">{{.Next}}</td>
+    <td>{{if .Default}}default{{else}}<form class="inline" method="post" action="/{{$.Owner}}/{{$.Ledger}}/settings/series"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="default"><button type="submit" name="prefix" value="{{.Prefix}}">Make default</button></form>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{if not .SeriesFull}}
+<form class="settings" method="post" action="/{{.Owner}}/{{.Ledger}}/settings/series">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="field">
+    <label for="prefix">Add a series</label>
+    <div class="field-inline field-days">
+      <input id="prefix" name="prefix" required maxlength="1" pattern="[A-Za-z]" autocomplete="off" placeholder="M">
+      <span class="check"><input type="checkbox" id="series-default" name="default" value="1" checked><label for="series-default">make it the default</label></span>
+    </div>
+    <p class="hint">One letter. At most five per board. It cannot be removed later, because tasks cannot be deleted.</p>
+  </div>
+  <button type="submit">Add series</button>
+</form>
+{{end}}
+
+<h2 class="section" id="general">General</h2>
 <form class="settings" method="post" action="/{{.Owner}}/{{.Ledger}}/settings">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <div class="field">
@@ -33,6 +149,17 @@
     </div>
   </fieldset>
   <button type="submit">Save settings</button>
+</form>
+
+<h2 class="section" id="reset">Reset</h2>
+<form class="settings" method="post" action="/{{.Owner}}/{{.Ledger}}/settings/reset">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <div class="field">
+    <label for="confirm">Delete every task on this board</label>
+    <input id="confirm" name="confirm" required autocomplete="off" placeholder="{{.Owner}}/{{.Ledger}}">
+    <p class="hint">Type <code>{{.Owner}}/{{.Ledger}}</code> to confirm. Every series starts at 001 again. Agents, keys and settings stay. This cannot be undone.</p>
+  </div>
+  <button type="submit">Reset the board</button>
 </form>
 <p class="mast-actions"><a href="/{{.Owner}}">Back to {{.Owner}}</a> · <a href="/{{.Owner}}/{{.Ledger}}">Open the board</a></p>
 {{template "foot" .}}

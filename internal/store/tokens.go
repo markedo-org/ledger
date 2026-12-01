@@ -7,14 +7,32 @@ import (
 	"github.com/markedo-org/ledger/internal/types"
 )
 
-const tokenInfoCols = `t.id, t.actor, o.slug, l.slug, t.role, t.email, t.created_at, t.revoked_at`
+const tokenInfoCols = `t.id, t.actor, o.slug, l.slug, t.role, t.email, t.created_at, t.revoked_at, t.expires_at, t.last_used_at, t.client_id, t.client_name, COALESCE(m.email, '')`
+
+const tokenInfoFrom = `
+		FROM tokens t
+		JOIN owners o ON o.id = t.owner_id
+		LEFT JOIN ledgers l ON l.id = t.ledger_id
+		LEFT JOIN members m ON m.id = t.member_id`
 
 func scanTokenInfo(sc interface{ Scan(...any) error }) (types.TokenInfo, error) {
 	var ti types.TokenInfo
 	var ledgerSlug sql.NullString
-	var created, revoked string
-	if err := sc.Scan(&ti.ID, &ti.Actor, &ti.OwnerSlug, &ledgerSlug, &ti.Role, &ti.Email, &created, &revoked); err != nil {
+	var created, revoked, expires, lastUsed, clientID string
+	if err := sc.Scan(&ti.ID, &ti.Actor, &ti.OwnerSlug, &ledgerSlug, &ti.Role, &ti.Email, &created, &revoked, &expires, &lastUsed, &clientID, &ti.ClientName, &ti.CreatedBy); err != nil {
 		return ti, err
+	}
+	ti.Kind = "key"
+	if clientID != "" {
+		ti.Kind = "agent"
+	}
+	if expires != "" {
+		t := parseTime(expires)
+		ti.ExpiresAt = &t
+	}
+	if lastUsed != "" {
+		t := parseTime(lastUsed)
+		ti.LastUsedAt = &t
 	}
 	if ledgerSlug.Valid {
 		ti.LedgerSlug = ledgerSlug.String
@@ -31,10 +49,7 @@ func scanTokenInfo(sc interface{ Scan(...any) error }) (types.TokenInfo, error) 
 // first. It never returns the hash, so a listing cannot be used to authenticate.
 func (s *Store) ListTokens(ctx context.Context, ownerID string) ([]types.TokenInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+tokenInfoCols+`
-		FROM tokens t
-		JOIN owners o ON o.id = t.owner_id
-		LEFT JOIN ledgers l ON l.id = t.ledger_id
+		SELECT `+tokenInfoCols+tokenInfoFrom+`
 		WHERE t.owner_id = ?
 		ORDER BY t.revoked_at = '' DESC, t.created_at DESC`, ownerID)
 	if err != nil {
@@ -54,10 +69,7 @@ func (s *Store) ListTokens(ctx context.Context, ownerID string) ([]types.TokenIn
 
 func (s *Store) TokenInfoByID(ctx context.Context, ownerID, tokenID string) (types.TokenInfo, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+tokenInfoCols+`
-		FROM tokens t
-		JOIN owners o ON o.id = t.owner_id
-		LEFT JOIN ledgers l ON l.id = t.ledger_id
+		SELECT `+tokenInfoCols+tokenInfoFrom+`
 		WHERE t.owner_id = ? AND t.id = ?`, ownerID, tokenID)
 	return scanTokenInfo(row)
 }

@@ -71,6 +71,12 @@ already does. Default listen is `127.0.0.1:8080`. Open
 
 ## Attach an agent
 
+Locally the server has no public https origin, so agents use the key `init`
+printed (or a key you create on the board's settings page). On a server with
+`LEDGER_PUBLIC_URL` set, give agents the ledger's URL alone,
+`{origin}/{owner}/{ledger}/mcp`, and approve them in the browser the first
+time: no key in any config. See [access.md](access.md).
+
 `ledger mcp print` reprints the snippet from `~/.ledger/config`. If you are
 in a repo that already has a `.cursor` folder, `init` and `mcp print` merge
 the server into `.cursor/mcp.json` and leave other servers alone. From

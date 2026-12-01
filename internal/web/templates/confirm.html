@@ -1,0 +1,17 @@
+{{define "confirm"}}
+{{template "head" .}}
+<header class="mast">
+  <h1 class="brand">{{template "mark"}}task-ledger</h1>
+  <div class="meta">{{template "appearance"}}</div>
+</header>
+<main class="gate-main">
+  <h2>Sign in</h2>
+  <p>Signing in as <strong>{{.Email}}</strong>.</p>
+  <form class="signin" method="post" action="/login/email/confirm">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="code" value="{{.Code}}">
+    <button type="submit">Continue</button>
+  </form>
+</main>
+{{template "foot" .}}
+{{end}}

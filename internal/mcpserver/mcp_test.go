@@ -382,7 +382,7 @@ func TestMCPCreateLedgerReturnsProjectMCP(t *testing.T) {
 		t.Fatalf("create_ledger %v %+v", err, res)
 	}
 	raw, _ := json.Marshal(res.StructuredContent)
-	if !strings.Contains(string(raw), `"task-ledger-jobs"`) || !strings.Contains(string(raw), `"token"`) {
+	if !strings.Contains(string(raw), `/acme/jobs/mcp"`) || !strings.Contains(string(raw), `"token"`) {
 		t.Fatalf("expected project token and mcp: %s", raw)
 	}
 }

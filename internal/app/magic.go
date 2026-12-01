@@ -47,24 +47,13 @@ func (a *App) RequestMagicLink(ctx context.Context, email string) error {
 	if !a.allowMagic(addr) {
 		return nil
 	}
-	tok, err := a.Store.TokenByEmail(ctx, addr)
-	if err == sql.ErrNoRows {
-		return nil
-	}
-	if err != nil {
+	// Sign-in is per person. An email left on a key is not a way in: the
+	// person it belonged to may have been removed.
+	ok, err := a.Store.HasMember(ctx, addr)
+	if err != nil || !ok {
 		return err
 	}
-	code, err := a.Store.CreateMagicLink(ctx, tok.ID)
-	if err != nil {
-		return err
-	}
-	base := strings.TrimRight(a.PublicURL, "/")
-	if base == "" {
-		base = "http://127.0.0.1:8080"
-	}
-	link := base + "/login/email?code=" + code
-	body := "Sign in to task-ledger with this link. It expires in 15 minutes and works once.\n\n" + link + "\n\nIf you did not ask for this, ignore the message.\n"
-	if err := a.Mail.Send(ctx, addr, "Your task-ledger sign-in link", body); err != nil {
+	if err := a.sendMemberLink(ctx, addr, "Sign in to task-ledger with this link."); err != nil {
 		log.Printf("magic-link send: %v", err)
 	}
 	return nil

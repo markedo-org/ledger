@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -22,16 +21,15 @@ import (
 )
 
 type Server struct {
-	App          *app.App
-	Auth         AuthConfig
-	GitHub       GitHub
-	Root         RootConfig
-	SiteURL      string
-	tmpl         *template.Template
-	static       fs.FS
-	signIn       *signInGate
-	csp          string
-	OAuthClients func(ctx context.Context, clientID string) ([]string, error)
+	App     *app.App
+	Auth    AuthConfig
+	GitHub  GitHub
+	Root    RootConfig
+	SiteURL string
+	tmpl    *template.Template
+	static  fs.FS
+	signIn  *signInGate
+	csp     string
 }
 
 func New(a *app.App) (*Server, error) {
@@ -63,12 +61,25 @@ func New(a *app.App) (*Server, error) {
 // Handler serves the HTML/API engine and mounts MCP on the stdlib mux so
 // Streamable HTTP is not wrapped by Gin.
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
 	mcpH := mcpserver.Handler(s.App)
-	mux.Handle("/mcp", mcpH)
-	mux.Handle("/mcp/", mcpH)
-	mux.Handle("/", s.Engine())
-	return mux
+	ledgerMCP := mcpserver.LedgerHandler(s.App)
+	engine := s.Engine()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/mcp" || strings.HasPrefix(p, "/mcp/") {
+			mcpH.ServeHTTP(w, r)
+			return
+		}
+		// /{owner}/{ledger}/mcp: one ledger's MCP endpoint.
+		if parts := strings.Split(strings.Trim(p, "/"), "/"); len(parts) == 3 && parts[2] == "mcp" && !strings.HasSuffix(p, "/") &&
+			types.ValidSlug(parts[0]) && types.ValidSlug(parts[1]) {
+			r.SetPathValue("owner", parts[0])
+			r.SetPathValue("ledger", parts[1])
+			ledgerMCP.ServeHTTP(w, r)
+			return
+		}
+		engine.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) Engine() *gin.Engine {
@@ -84,14 +95,17 @@ func (s *Server) Engine() *gin.Engine {
 	})
 	r.GET("/.well-known/oauth-protected-resource", s.oauthProtectedResource)
 	r.GET("/.well-known/oauth-protected-resource/mcp", s.oauthProtectedResource)
+	r.GET("/.well-known/oauth-protected-resource/:owner/:ledger/mcp", s.oauthProtectedResource)
 	r.GET("/.well-known/oauth-authorization-server", s.oauthAuthorizationServer)
-	r.GET("/oauth/authorize", s.oauthAuthorize)
+	r.GET("/oauth/authorize", s.throttleSignIn, s.oauthAuthorize)
 	r.POST("/oauth/authorize", s.oauthAuthorizePost)
 	r.POST("/oauth/token", s.throttleSignIn, s.oauthToken)
+	r.POST("/oauth/register", s.throttleSignIn, s.oauthRegister)
 	r.GET("/login", s.login)
 	r.POST("/login", s.throttleSignIn, s.loginPost)
 	r.GET("/login/email", s.throttleSignIn, s.loginEmailGet)
 	r.POST("/login/email", s.throttleSignIn, s.loginEmailPost)
+	r.POST("/login/email/confirm", s.throttleSignIn, s.loginEmailConfirm)
 	r.GET("/login/review", s.throttleSignIn, s.loginReviewGet)
 	r.GET("/login/github", s.loginGitHub)
 	r.POST("/logout", s.logout)
@@ -119,6 +133,9 @@ func (s *Server) Engine() *gin.Engine {
 	v1.GET("/:owner/:ledger/series", s.listSeries)
 	v1.POST("/:owner/:ledger/series", s.createSeries)
 	v1.POST("/:owner/:ledger/series/default", s.setDefaultSeries)
+	v1.GET("/:owner/members", s.listMembers)
+	v1.POST("/:owner/members", s.putMember)
+	v1.DELETE("/:owner/members/:email", s.removeMember)
 	v1.POST("/:owner/tokens", s.createToken)
 	v1.GET("/:owner/tokens", s.listTokens)
 	v1.DELETE("/:owner/tokens/:id", s.revokeToken)
@@ -142,8 +159,12 @@ func (s *Server) Engine() *gin.Engine {
 	r.GET("/owners", s.htmlGate, s.htmlOwners)
 	r.GET("/:owner", s.htmlGate, s.htmlOwner)
 	r.POST("/:owner", s.htmlGate, s.htmlOwnerPost)
+	r.POST("/:owner/members", s.htmlGate, s.htmlMembersPost)
 	r.GET("/:owner/:ledger/settings", s.htmlGate, s.htmlLedgerSettings)
 	r.POST("/:owner/:ledger/settings", s.htmlGate, s.htmlLedgerSettingsPost)
+	r.POST("/:owner/:ledger/settings/series", s.htmlGate, s.htmlSeriesPost)
+	r.POST("/:owner/:ledger/settings/keys", s.htmlGate, s.htmlKeysPost)
+	r.POST("/:owner/:ledger/settings/reset", s.htmlGate, s.htmlResetPost)
 	r.GET("/:owner/:ledger", s.htmlGate, s.htmlLedger)
 	r.GET("/:owner/:ledger/:handle", s.htmlGate, s.htmlTask)
 	return r
@@ -416,10 +437,11 @@ func (s *Server) createLedger(c *gin.Context) {
 
 func (s *Server) createToken(c *gin.Context) {
 	var in struct {
-		Actor  string `json:"actor"`
-		Ledger string `json:"ledger"`
-		Role   string `json:"role"`
-		Email  string `json:"email"`
+		Actor         string `json:"actor"`
+		Ledger        string `json:"ledger"`
+		Role          string `json:"role"`
+		Email         string `json:"email"`
+		ExpiresInDays int    `json:"expires_in_days"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		s.fail(c, err)
@@ -447,6 +469,12 @@ func (s *Server) createToken(c *gin.Context) {
 	}
 	if issued.Token.Email != "" {
 		body["email"] = issued.Token.Email
+	}
+	if issued.Token.ExpiresAt != nil {
+		body["expires_at"] = issued.Token.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if issued.Token.LedgerSlug != "" {
+		body["mcp_url"] = s.App.LedgerMCPURL(issued.Token.OwnerSlug, issued.Token.LedgerSlug)
 	}
 	body["id"] = issued.Token.ID
 	c.JSON(http.StatusCreated, body)
@@ -759,9 +787,13 @@ func (s *Server) htmlOwners(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/login?next=/owners")
 		return
 	}
-	owners, err := s.App.OwnersForSession(c.Request.Context(), sess)
+	owners, err := s.App.SessionOwners(c.Request.Context(), sess)
 	if err != nil {
 		s.htmlErr(c, err)
+		return
+	}
+	if len(owners) == 1 && !sess.IsOperator() {
+		c.Redirect(http.StatusFound, "/"+owners[0].Slug)
 		return
 	}
 	c.Status(http.StatusOK)
@@ -858,7 +890,7 @@ func (s *Server) htmlLedger(c *gin.Context) {
 		"Phases":    phases,
 		"Truncated": truncated,
 		"MaxRows":   app.MaxListRows,
-		"CanManage": canManageLedger(sess, signedIn, l.OwnerSlug, l.Slug),
+		"CanManage": s.canManage(c, sess, signedIn, l.OwnerSlug, l.Slug),
 	})
 	c.Status(http.StatusOK)
 	c.Header("Content-Type", "text/html; charset=utf-8")
@@ -957,4 +989,39 @@ func (s *Server) markdown(c *gin.Context, owner, ledger string) {
 	}
 	c.Header("Content-Type", "text/markdown; charset=utf-8")
 	c.String(http.StatusOK, render.Markdown(l, tasks, c.Request.Host))
+}
+
+func (s *Server) listMembers(c *gin.Context) {
+	list, err := s.App.ListMembers(c.Request.Context(), tokenFrom(c), c.Param("owner"))
+	if err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"owner": c.Param("owner"), "members": list})
+}
+
+func (s *Server) putMember(c *gin.Context) {
+	var in struct {
+		Email  string `json:"email"`
+		Ledger string `json:"ledger"`
+		Role   string `json:"role"`
+	}
+	if err := c.ShouldBindJSON(&in); err != nil {
+		s.fail(c, err)
+		return
+	}
+	m, err := s.App.PutMember(c.Request.Context(), tokenFrom(c), c.Param("owner"), app.MemberInput(in))
+	if err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, m)
+}
+
+func (s *Server) removeMember(c *gin.Context) {
+	if err := s.App.RemoveMember(c.Request.Context(), tokenFrom(c), c.Param("owner"), c.Param("email")); err != nil {
+		s.fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"removed": c.Param("email")})
 }

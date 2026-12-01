@@ -45,8 +45,8 @@ func TestChatGPTOAuthStaysReadOnlyUntilRevoked(t *testing.T) {
 	}
 	const redirectURI = "https://chatgpt.com/connector_platform_oauth_redirect"
 	const clientID = "https://chatgpt.com/oauth/client.json"
-	srv.OAuthClients = func(context.Context, string) ([]string, error) {
-		return []string{redirectURI}, nil
+	a.FetchClient = func(_ context.Context, id string) (app.OAuthClient, error) {
+		return app.OAuthClient{ID: id, Name: "ChatGPT", Host: "chatgpt.com", RedirectURIs: []string{redirectURI}}, nil
 	}
 	httpSrv := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpSrv.Close)
@@ -103,10 +103,10 @@ func TestChatGPTOAuthStaysReadOnlyUntilRevoked(t *testing.T) {
 		t.Fatal(err)
 	}
 	consentHTML := mustBody(t, consent)
-	if consent.StatusCode != http.StatusOK || !strings.Contains(consentHTML, "Allow read access") {
+	if consent.StatusCode != http.StatusOK || !strings.Contains(consentHTML, "Connect ChatGPT") || strings.Contains(consentHTML, `value="write"`) {
 		t.Fatalf("consent %d %s", consent.StatusCode, consentHTML)
 	}
-	if !strings.Contains(consentHTML, `value="meta">meta (the one board people actually work)`) {
+	if !strings.Contains(consentHTML, `value="markedo/meta">markedo/meta (the one board people actually work)`) {
 		t.Fatalf("picker showed the title instead of the slug: %s", consentHTML)
 	}
 	csp := consent.Header.Get("Content-Security-Policy")
@@ -115,7 +115,7 @@ func TestChatGPTOAuthStaysReadOnlyUntilRevoked(t *testing.T) {
 	}
 	pending := attr(consentHTML, `name="pending" value="`)
 	csrf = attr(consentHTML, `name="csrf" value="`)
-	approve := url.Values{"csrf": {csrf}, "pending": {pending}, "ledger": {"meta"}}
+	approve := url.Values{"csrf": {csrf}, "pending": {pending}, "target": {"markedo/meta"}, "role": {"read"}, "actor": {"chatgpt"}}
 	back, err := client.PostForm(httpSrv.URL+"/oauth/authorize", approve)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +289,11 @@ func TestChatGPTOAuthStaysReadOnlyUntilRevoked(t *testing.T) {
 
 func mcpCall(t *testing.T, origin, token, method string, params any) string {
 	t.Helper()
+	return mcpCallAt(t, origin+"/mcp", token, method, params)
+}
+
+func mcpCallAt(t *testing.T, endpoint, token, method string, params any) string {
+	t.Helper()
 	payload := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
 	if params != nil {
 		payload["params"] = params
@@ -297,7 +302,7 @@ func mcpCall(t *testing.T, origin, token, method string, params any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, origin+"/mcp", bytes.NewReader(raw))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

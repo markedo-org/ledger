@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/markedo-org/ledger/internal/app"
+	"github.com/markedo-org/ledger/internal/store"
 	"github.com/markedo-org/ledger/internal/types"
 )
 
@@ -162,4 +163,8 @@ func TestResetRestartsEverySeries(t *testing.T) {
 	if err != nil || m.Handle != "M-001" {
 		t.Fatalf("after reset: %+v %v", m, err)
 	}
+}
+
+func storeParams(ownerID, actor, ledgerID, role, memberID string) store.TokenParams {
+	return store.TokenParams{OwnerID: ownerID, Actor: actor, LedgerID: ledgerID, Role: role, Plain: "lgr_" + actor, MemberID: memberID}
 }

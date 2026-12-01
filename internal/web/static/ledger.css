@@ -585,3 +585,68 @@ form.signin button:hover {
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Settings sections, members, keys, consent. */
+h2.section {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--mute);
+  margin: 2.5rem 0 0.9rem;
+  padding-top: 1.1rem;
+  border-top: 1px dotted var(--rule);
+}
+form.settings select,
+form.signin select,
+form.inline select {
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  padding: 0.55rem 0.6rem;
+  border: 1px solid var(--field-line);
+  background: var(--field);
+  color: var(--ink);
+}
+form.settings .check { display: flex; gap: 0.5rem; align-items: baseline; font-family: var(--font-mono); font-size: 0.9rem; }
+form.settings .check input { width: auto; display: inline; }
+form.inline { display: inline; margin: 0; }
+form.inline button {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background: none;
+  border: 1px solid var(--rule);
+  color: var(--mute);
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+}
+form.inline button:hover { color: var(--claim); border-color: var(--claim); }
+table.keys { width: 100%; border-collapse: collapse; font-size: 0.9rem; margin: 0 0 1.5rem; }
+table.keys th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--mute);
+  font-weight: 400;
+  padding: 0 0.6rem 0.4rem 0;
+}
+table.keys td { padding: 0.5rem 0.6rem 0.5rem 0; border-top: 1px dotted var(--rule); vertical-align: baseline; }
+table.keys td.mono, table.keys .mono { font-family: var(--font-mono); }
+table.keys tr.dead td { color: var(--mute); }
+pre.config, pre.secret {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  padding: 0.8rem 0.9rem;
+  background: var(--field);
+  border: 1px solid var(--field-line);
+  overflow-x: auto;
+  margin: 0.5rem 0 1rem;
+}
+pre.secret { border-color: var(--claim); }
+details.howto { margin: 0 0 1rem; }
+details.howto summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.9rem; }
+.consent fieldset.roles { border: 0; padding: 0; margin: 0.6rem 0 1rem; }
+.consent .role { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.35rem 0; font-weight: 400; }
+.consent .role input { width: auto; }
+.consent .role .hint { display: block; }

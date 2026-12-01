@@ -102,13 +102,10 @@ func (a *App) SetLedgerRetention(ctx context.Context, tok types.Token, owner, le
 }
 
 func (a *App) PatchLedger(ctx context.Context, tok types.Token, owner, ledger string, title *string, archiveDays, purgeDays *int) (types.Ledger, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return types.Ledger{}, err
-	}
 	if title == nil && archiveDays == nil && purgeDays == nil {
 		return types.Ledger{}, fmt.Errorf("%w: title, archive_done_after_days, or purge_done_after_days required", ErrInvalid)
 	}
-	l, err := a.Ledger(ctx, tok, owner, ledger)
+	l, err := a.manageLedger(ctx, tok, owner, ledger)
 	if err != nil {
 		return l, err
 	}
@@ -140,19 +137,16 @@ func (a *App) PatchLedger(ctx context.Context, tok types.Token, owner, ledger st
 }
 
 // ResetLedger wipes every task on the ledger and restarts series at 1.
-// confirm must be exactly owner/ledger. Owner admin or operator only.
+// confirm must be exactly owner/ledger. Manage role on the ledger.
 // Tokens and the ledger row stay.
 func (a *App) ResetLedger(ctx context.Context, tok types.Token, owner, ledger, confirm string) (types.Ledger, int, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return types.Ledger{}, 0, err
+	l, err := a.manageLedger(ctx, tok, owner, ledger)
+	if err != nil {
+		return l, 0, err
 	}
 	want := owner + "/" + ledger
 	if strings.TrimSpace(confirm) != want {
 		return types.Ledger{}, 0, fmt.Errorf("%w: confirm must be %s", ErrInvalid, want)
-	}
-	l, err := a.Ledger(ctx, tok, owner, ledger)
-	if err != nil {
-		return l, 0, err
 	}
 	n, err := a.Store.ResetLedger(ctx, l.ID, tok.Actor)
 	if err != nil {

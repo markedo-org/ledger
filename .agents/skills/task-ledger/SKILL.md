@@ -15,38 +15,45 @@ attached to this session. Do not pick a URL. Do not wrap the `ledger` binary
 as stdio MCP. Do not call the HTTP API unless the human gave you a base URL
 and said MCP is down.
 
-The harness config (Cursor `.cursor/mcp.json`, Claude Code `.mcp.json`) is
-where the origin and bearer token live. This skill does not name a host.
-Humans provision with the `ledger` CLI (`init`, `mcp print`, `token mint`).
-Do not wrap that binary as stdio MCP.
+The harness config is where the server lives. For one ledger it is a URL
+and nothing else, `{origin}/{owner}/{ledger}/mcp`, safe to commit: the
+harness signs in with OAuth and keeps the credential itself. An agent nobody
+can sign in for (CI, a server) sends a key in an `Authorization` header to the
+same URL. This skill does not name a host.
 
-## If the tools are missing
+## If the tools are missing, or every call is 401
 
-Stop. Ask the human to attach the Streamable HTTP server. Do not guess
-`task-ledger.com` or localhost. Do not invent a token. The README and the
-hosted signup page show the JSON shape.
+Stop. Ask the human to connect this harness to the server:
 
-## Which token, which MCP config
+- Claude Code: `/mcp`, pick the task-ledger server, Authenticate.
+- Codex: `codex mcp login <server>`.
+- OpenClaw: `openclaw mcp login <server>` (the entry needs `"auth": "oauth"`).
+- Cursor: Settings → MCP → Connect.
 
-Signup issues an **owner admin** token. It is not bound to the first ledger.
-It can create ledgers and mint tokens. If that owner has exactly one ledger,
-tools default to it (this is the usual signup token). If the owner has
-several, pass `ledger` or mint a token bound to one project.
+A browser opens and the human approves you, choosing your role. Do not guess
+`task-ledger.com` or localhost. Do not invent a token. If this session cannot
+open a browser, say so: the human signs in once from an interactive session
+on this machine, or gives you a key from the ledger's settings page.
 
-Two setups:
+## What you are allowed to do
 
-1. An agent that creates ledgers or mints tokens. Give it the owner admin
-   token in an MCP server named for admin (`task-ledger-admin`). If that
-   same agent also works a project, add a second server named for that
-   ledger, with a **ledger-bound write** token. Do not use the admin token
-   as the project server.
-2. An agent that only works one project. Give it only a ledger-bound write
-   token, in a server named for that project. Do not give it the owner
-   admin token.
-3. A web client that should only look, such as ChatGPT. Do not paste a
-   bearer into it. The owner admin connects it at `/mcp` with OAuth. That
-   mints a ledger-bound **read** token with actor `chatgpt`. Revoke that
-   token to disconnect. A read token cannot create, claim, note, or close.
+Your role is set by whoever approved you (or whoever made your key). The
+tool list follows it: you are not shown tools you would be refused on.
+
+| Role | You can |
+| --- | --- |
+| read | list and read tasks |
+| write | work tasks: create, claim, note, close |
+| manage | everything on your ledger: series (`create_series`, `set_default_series`), title and retention (`set_ledger`), keys and connected agents (`create_token`, `list_tokens`, `revoke_token`), `reset_ledger` |
+| owner admin | every ledger, `create_ledger`, people (`list_members`, `put_member`, `remove_member`) |
+
+With manage you run your board: if the humans want series `M-`, add it with
+`create_series` (`default: true` so bare creates land there) instead of
+asking someone else. Still ask before anything destructive or outward:
+`reset_ledger`, a purge setting, revoking another agent, adding a person.
+
+On a per-ledger endpoint every tool defaults to that ledger and refuses any
+other. On the owner-wide `/mcp`, pass `ledger` when the owner has several.
 
 `list_tasks` is a thin index (handle, title, phase, size, tags, claimant).
 Default list hides DONE older than the ledger's archive window. Pass
@@ -65,8 +72,8 @@ not a ledger. Do not invent a second "project" field.
 - Set them on `create_task`. Replace later with `set_tags`. Filter with
   **one** tag only: `list_tasks` `tag=` or the HTML `?tag=` chips. No
   AND, no OR, no colours.
-- Isolation (who may write, which agent, which token) is a
-  **ledger-bound token**, never a tag. Extra ledgers are a paid hosted
+- Isolation (who may write, which agent) is the **ledger** an agent is
+  connected to and its role there, never a tag. Extra ledgers are a paid hosted
   feature; do not create one to stand in for a tag.
 
 When to tag:
@@ -85,19 +92,16 @@ When not to tag:
   already have fields, or they are too fine to filter on.
 - A substitute for claiming, for a second series, or for a second board.
 
-If this session's `create_task` has no `tags` field (or `set_tags` /
-`review_url` are missing), the MCP schema is stale. Ask the human to
-refresh MCP settings and start a **new chat**. Until then, HTTP
-`POST /v1/:owner/:ledger/tasks/:handle/tags` with the bearer from
-harness config. Do not print the token. Do not skip the tag.
+If this session's `create_task` has no `tags` field (or a tool this skill
+names is missing for your role), the MCP schema is stale. Ask the human to
+refresh MCP settings and start a **new chat**. Do not skip the tag.
 
-HTML `/login` is for humans. Agents use the bearer token, not the session
-cookie.
+HTML `/login` is for humans. Agents use MCP, not the session cookie.
 
 When the human wants to see the live board in a browser (Cursor Browser or
 otherwise), call `review_url` and open the returned URL. Do not paste the
-bearer token into `/login`. Do not put the URL in a task note. The link
-works once and expires in 15 minutes. A write token is enough.
+key into `/login`. Do not put the URL in a task note. The link works once
+and expires in 15 minutes, and the browser gets your role on the board.
 
 ## TASKS.md in a git repo
 
@@ -116,19 +120,17 @@ be closed, so a mistaken import is permanent clutter in DONE.
 
 ## Identity
 
-The bearer token is the actor. Do not send an impersonation header or an
-`actor=` field. Two tokens with the same actor name still look like one
-agent on the board. Give each seat its own write token.
+You are the actor the human named when approving you (or the key's actor).
+Do not send an impersonation header or an `actor=` field. Two connections
+with the same actor name look like one agent on the board, so each agent
+gets its own name.
 
-To rotate a token: `list_tokens` for the old id; mint a replacement (revoke
-the old one first if its email must move); update every config; `revoke_token`
-on the old id with the new token. Revocation is irreversible. A token cannot
-revoke itself.
+Your OAuth connection renews itself. Keys can expire; if yours stops working
+with 401, ask for a new one rather than hunting for an old one.
 
-Cursor chats in one window share one MCP process, one session, and one
-token. Extra servers in `.cursor/mcp.json` do not isolate chats.
-Isolation there is `claim_id` from `claim_task` / `next_task`, kept in
-that chat only.
+Cursor chats in one window share one MCP process and one connection. Extra
+servers in `.cursor/mcp.json` do not isolate chats. Isolation there is
+`claim_id` from `claim_task` / `next_task`, kept in that chat only.
 
 ## Rules
 
@@ -146,8 +148,9 @@ that chat only.
 3. Actor is the token, not a prefix. A series (`T-`, `M-`) is a workstream.
    Omit `prefix` to use the ledger's default series. Pass one only when the
    humans gave you a series to use. `list_series` shows which exist. If a
-   create is refused because the series does not exist, stop and ask an
-   owner admin to run `create_series`. Handles cannot be renumbered later, so
+   create is refused because the series does not exist: with manage, add it
+   (`create_series`) if the humans asked for that series; otherwise stop and
+   ask someone with manage to add it. Handles cannot be renumbered later, so
    do not fall back to another series without telling the human.
 4. `idempotency_key` on every create. Agents retry.
 5. Closing needs `evidence`. All checks must be ticked (`set_check`).
@@ -160,24 +163,22 @@ that chat only.
 11. The title is a short human summary and nothing else. No handle, no series
     prefix, no ID carried in from somewhere else. The server allocates the
     handle, so `T-042: fix the webhook` puts two different IDs on one row.
-    **A title cannot be corrected.** There is no MCP tool and no REST route for
-    it; the only mutation in the server is on a *ledger's* title, not a task's.
-    A bad title stands until someone edits the database by hand. Get it right at
-    create time, because you get one attempt.
+    `set_title` corrects a mistake and keeps the old title in the log, but do
+    not use it to repurpose a task: create a new one, since a create cannot be
+    undone.
 
 ## Tools
 
-`list_ledgers`, `create_ledger`, `create_token`, `list_tokens`, `revoke_token` (admin), `reset_ledger`
-(owner admin only; `confirm` must be `owner/ledger`; irreversible),
-`create_owner` and `set_max_ledgers` (operator), `list_tasks`, `get_task`,
-`create_task`, `claim_task`, `next_task`, `add_note`, `set_check`,
-`set_phase`, `close_task`, `verify_task`, `heartbeat_task`,
-`release_task`, `review_url`, `set_tags`, `list_series`, `create_series` and
-`set_default_series` (owner admin).
+Tasks: `list_tasks`, `get_task`, `create_task`, `claim_task`, `next_task`,
+`add_note`, `set_check`, `set_title`, `set_tags`, `set_phase`, `close_task`,
+`verify_task`, `heartbeat_task`, `release_task`, `review_url`, `list_series`,
+`list_ledgers`.
 
-A ledger-bound **write** token can work tasks. It cannot create ledgers or
-mint tokens. `create_ledger` as owner admin mints a ledger-bound write token
-(once) and returns an `mcp` object named `task-ledger-<slug>`. That is the
-project server. Keep the owner admin token in `task-ledger-admin`.
+Manage: `create_series`, `set_default_series`, `set_ledger`, `reset_ledger`
+(`confirm` must be `owner/ledger`; irreversible), `create_token`,
+`list_tokens`, `revoke_token`.
+
+Owner admin: `create_ledger`, `list_members`, `put_member`, `remove_member`.
+Operator: `create_owner`, `set_max_ledgers`.
 
 Resource `ledger://live` is a markdown snapshot. Read-only.

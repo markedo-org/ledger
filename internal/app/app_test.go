@@ -287,8 +287,8 @@ func TestCreateLedgerMintsProjectTokenForOwnerAdmin(t *testing.T) {
 	}
 	mcp, _ := view["mcp"].(map[string]any)
 	servers, _ := mcp["mcpServers"].(map[string]any)
-	proj, _ := servers["task-ledger-jobs"].(map[string]any)
-	if proj["url"] != "https://task-ledger.example/mcp" {
+	proj, _ := servers["task-ledger"].(map[string]any)
+	if proj["url"] != "https://task-ledger.example/markedo/jobs/mcp" || view["mcp_url"] != proj["url"] {
 		t.Fatalf("mcp url %v", proj["url"])
 	}
 	op := types.Token{Actor: "operator", Role: types.RoleOperator}

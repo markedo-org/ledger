@@ -23,6 +23,8 @@ func Main(args []string, version, commit, date string) int {
 		return Owner(args[2:])
 	case "ledger":
 		return Ledger(args[2:])
+	case "member":
+		return Member(args[2:])
 	case "token":
 		return Token(args[2:])
 	case "skill":
@@ -68,7 +70,11 @@ Against a running server (same commands for local, self-host, hosted):
   ledger ledger set --slug inbox --archive-done-after-days 7 --purge-done-after-days 0
   ledger ledger reset --slug inbox --confirm acme/inbox
   ledger ledger series add --slug inbox --prefix M --default
-  ledger token mint --actor bot --ledger jobs --role write
+  ledger token mint --actor ci-jobs --ledger jobs --role write --expires-days 90
+  ledger member list
+  ledger member add --email ann@example.com --ledger jobs --role manage
+  ledger member add --email lg@example.com --admin
+  ledger member remove --email ann@example.com
 
 Profiles: --profile or $LEDGER_PROFILE. $LEDGER_URL and $LEDGER_TOKEN override.
 `

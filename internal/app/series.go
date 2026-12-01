@@ -11,7 +11,7 @@ import (
 )
 
 // A series is the letter in front of a handle. Every ledger is born with T.
-// An owner admin adds more, up to MaxSeriesPerLedger, so one board can carry
+// Anyone with manage on the ledger adds more, up to MaxSeriesPerLedger, so one board can carry
 // two numbering schemes (M-001 next to T-450) without a second ledger. Agents
 // never mint a series by passing a new prefix: a typo would become a permanent
 // series, and tasks cannot be deleted.
@@ -35,17 +35,14 @@ func (a *App) ListSeries(ctx context.Context, tok types.Token, owner, ledger str
 	return l, ser, err
 }
 
-// CreateSeries adds a series to a ledger. Owner admin only. makeDefault also
-// makes it the series a create_task without a prefix lands in.
+// CreateSeries adds a series to a ledger. Manage role on the ledger.
+// makeDefault also makes it the series a create_task without a prefix lands in.
 func (a *App) CreateSeries(ctx context.Context, tok types.Token, owner, ledger, prefix string, makeDefault bool) (types.Ledger, []types.Series, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return types.Ledger{}, nil, err
-	}
 	p, err := normalizePrefix(prefix)
 	if err != nil {
 		return types.Ledger{}, nil, err
 	}
-	l, err := a.Ledger(ctx, tok, owner, ledger)
+	l, err := a.manageLedger(ctx, tok, owner, ledger)
 	if err != nil {
 		return l, nil, err
 	}
@@ -65,16 +62,13 @@ func (a *App) CreateSeries(ctx context.Context, tok types.Token, owner, ledger, 
 }
 
 // SetDefaultSeries points bare create_task and next_task calls at an existing
-// series. Owner admin only.
+// series. Manage role on the ledger.
 func (a *App) SetDefaultSeries(ctx context.Context, tok types.Token, owner, ledger, prefix string) (types.Ledger, []types.Series, error) {
-	if err := a.requireAdmin(tok); err != nil {
-		return types.Ledger{}, nil, err
-	}
 	p, err := normalizePrefix(prefix)
 	if err != nil {
 		return types.Ledger{}, nil, err
 	}
-	l, err := a.Ledger(ctx, tok, owner, ledger)
+	l, err := a.manageLedger(ctx, tok, owner, ledger)
 	if err != nil {
 		return l, nil, err
 	}
@@ -112,6 +106,6 @@ func (a *App) noSeriesError(ctx context.Context, l types.Ledger, prefix string) 
 			have = append(have, s.Prefix)
 		}
 	}
-	return fmt.Errorf("%w: series %s does not exist on %s/%s (series: %s). An owner admin adds it with create_series",
+	return fmt.Errorf("%w: series %s does not exist on %s/%s (series: %s). Anyone with manage on the ledger adds it with create_series",
 		ErrInvalid, prefix, l.OwnerSlug, l.Slug, strings.Join(have, ", "))
 }

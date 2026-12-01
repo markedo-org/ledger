@@ -23,16 +23,16 @@
     <input id="email" name="email" type="email" autocomplete="username" required>
     <button type="submit">Email me a link</button>
   </form>
-  <p class="hint">We'll send a link if that address is bound to a token.</p>
+  <p class="hint">We send a one-time link to the address. No password.</p>
   <p class="rule-or" role="separator"><span>or</span></p>
   {{end}}
   <form class="signin" method="post" action="/login">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="token">Token</label>
+    <label for="token">Key</label>
     <input id="token" name="token" type="password" autocomplete="off" required>
-    <button type="submit">{{if or .GitHub .Magic}}Sign in with token{{else}}Sign in{{end}}</button>
+    <button type="submit">{{if or .GitHub .Magic}}Sign in with a key{{else}}Sign in{{end}}</button>
   </form>
-  <p class="hint">A token is issued for a project. Ask if you need one.</p>
+  <p class="hint">A key is a bearer token from this server (lgr_…). Without email set up, the server's boot key signs in its first admin.</p>
   {{if not .HTMLLocked}}
   <p class="notice">This process does not require a sign-in.</p>
   {{end}}

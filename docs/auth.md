@@ -1,6 +1,9 @@
 # Authentication (HTML)
 
-API and MCP stay on `Authorization: Bearer`. There is no user table, password,
+> Since 0.29 people are **members**: an email and a role, no password. The
+> model is in [`access.md`](access.md). This file covers the browser side.
+
+API and MCP stay on `Authorization: Bearer`. There is no password,
 or team directory. A minted bearer token *is* the identity (actor, owner,
 optional ledger, write/admin). Do not grow a parallel account system.
 
@@ -127,15 +130,16 @@ LEDGER_OPERATOR_TOKEN=
 
 Off until SMTP is fully set (`LEDGER_SMTP_HOST`, `LEDGER_SMTP_USER`,
 `LEDGER_SMTP_PASS`, and `LEDGER_SMTP_FROM`; `LEDGER_SMTP_FROM` defaults to
-`LEDGER_SMTP_USER`). There is still no user table. Bind an email when
-you mint a token (`email` on `POST /v1/:owner/tokens`, the admin form, or MCP
-`create_token`). One address per token. The link wraps that token into the
-same session cookie as paste-to-login. The API token never goes in the mail.
+`LEDGER_SMTP_USER`). A link goes to any address that is a member of some
+owner. Signing in covers every owner that address belongs to, with the
+rights each one gives it, read again on every request. The link opens a
+confirm page and is spent only when the person presses Continue, because mail
+scanners open links. No secret goes in the mail.
 
 - TTL 15 minutes, single use. A new request replaces any unused link for that
-  token.
-- Same response whether the address is bound or not: "If that address has a
-  token on this ledger, we sent a sign-in link."
+  address.
+- Same response whether the address is known or not: "If that address
+  belongs to someone here, we sent a sign-in link."
 - About one request per minute per address.
 - Port 465 uses implicit TLS. Other ports use STARTTLS when the server offers
   it.
@@ -153,11 +157,9 @@ in spam and puts that mailbox's password on the server.
 
 The email form is hidden when SMTP is off.
 
-## ChatGPT OAuth (read-only)
+## OAuth for agents
 
-API and MCP bearers are unchanged. ChatGPT cannot send one, so `/mcp`
-also advertises OAuth when `LEDGER_PUBLIC_URL` is set. The owner admin
-approves a single ledger. That mints a ledger-bound `read` token (actor
-`chatgpt`) whose plaintext is discarded. ChatGPT holds a one-hour access
-token and a refresh token. Revoke the read token and both stop. See
-`docs/mcp.md`.
+Every MCP endpoint advertises OAuth when `LEDGER_PUBLIC_URL` is set. Any
+signed-in person can connect an agent to a ledger they reach, with a role up
+to their own. ChatGPT is one such client (it asks for read). See
+[`access.md`](access.md).

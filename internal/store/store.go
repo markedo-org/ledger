@@ -77,6 +77,17 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE ledgers ADD COLUMN archive_done_after_days INTEGER`,
 		`ALTER TABLE ledgers ADD COLUMN purge_done_after_days INTEGER`,
 		`ALTER TABLE ledgers ADD COLUMN default_prefix TEXT NOT NULL DEFAULT 'T'`,
+		`ALTER TABLE tokens ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tokens ADD COLUMN last_used_at TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tokens ADD COLUMN member_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tokens ADD COLUMN client_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tokens ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN email TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE member_links ADD COLUMN owner_slug TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE oauth_codes ADD COLUMN role TEXT NOT NULL DEFAULT 'read'`,
+		`ALTER TABLE oauth_codes ADD COLUMN member_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE oauth_codes ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE oauth_pending ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tasks ADD COLUMN claim_id_hash TEXT`,
 		`ALTER TABLE tasks ADD COLUMN verified_by TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tasks ADD COLUMN closed_by TEXT NOT NULL DEFAULT ''`,
@@ -94,7 +105,10 @@ func migrate(db *sql.DB) error {
 	if err := migrateTokenEmailIndex(db); err != nil {
 		return err
 	}
-	return migrateIdempotencyScope(db)
+	if err := migrateIdempotencyScope(db); err != nil {
+		return err
+	}
+	return migrateEmailTokensToMembers(db)
 }
 
 // The email index was unique across every token, so a revoked token kept its
@@ -259,19 +273,16 @@ func (s *Store) withTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-func (s *Store) LookupToken(ctx context.Context, tokenPlain string) (types.Token, error) {
+// principalCols is a live token as a principal. Expiry is enforced by the
+// callers' WHERE so an expired key is simply not found.
+const principalCols = `t.id, t.actor, t.owner_id, t.ledger_id, t.role, t.created_at, o.slug, l.slug, t.member_id, t.expires_at, t.last_used_at`
+
+func scanPrincipal(sc interface{ Scan(...any) error }, extra ...any) (types.Token, error) {
 	var t types.Token
-	var ledger sql.NullString
-	var ledgerSlug sql.NullString
-	var created string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT t.id, t.actor, t.owner_id, t.ledger_id, t.role, t.created_at, o.slug, l.slug
-		FROM tokens t
-		JOIN owners o ON o.id = t.owner_id
-		LEFT JOIN ledgers l ON l.id = t.ledger_id
-		WHERE t.token_hash = ? AND t.revoked_at = ''`, HashToken(tokenPlain)).
-		Scan(&t.ID, &t.Actor, &t.OwnerID, &ledger, &t.Role, &created, &t.OwnerSlug, &ledgerSlug)
-	if err != nil {
+	var ledger, ledgerSlug sql.NullString
+	var created, expires, lastUsed string
+	dest := []any{&t.ID, &t.Actor, &t.OwnerID, &ledger, &t.Role, &created, &t.OwnerSlug, &ledgerSlug, &t.MemberID, &expires, &lastUsed}
+	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		return t, err
 	}
 	if ledger.Valid {
@@ -281,7 +292,46 @@ func (s *Store) LookupToken(ctx context.Context, tokenPlain string) (types.Token
 		t.LedgerSlug = ledgerSlug.String
 	}
 	t.CreatedAt = parseTime(created)
+	if expires != "" {
+		x := parseTime(expires)
+		t.ExpiresAt = &x
+	}
+	if lastUsed != "" {
+		x := parseTime(lastUsed)
+		t.LastUsedAt = &x
+	}
 	return t, nil
+}
+
+func (s *Store) LookupToken(ctx context.Context, tokenPlain string) (types.Token, error) {
+	return scanPrincipal(s.db.QueryRowContext(ctx, `
+		SELECT `+principalCols+`
+		FROM tokens t
+		JOIN owners o ON o.id = t.owner_id
+		LEFT JOIN ledgers l ON l.id = t.ledger_id
+		WHERE t.token_hash = ? AND t.revoked_at = '' AND (t.expires_at = '' OR t.expires_at > ?)`,
+		HashToken(tokenPlain), fmtTime(now())))
+}
+
+// TokenByID is a live token by id, for a browser session that was signed in
+// with it. Reading it fresh means revoking or expiring the token ends the
+// session's rights on the next request rather than at cookie expiry.
+func (s *Store) TokenByID(ctx context.Context, id string) (types.Token, error) {
+	return scanPrincipal(s.db.QueryRowContext(ctx, `
+		SELECT `+principalCols+`
+		FROM tokens t
+		JOIN owners o ON o.id = t.owner_id
+		LEFT JOIN ledgers l ON l.id = t.ledger_id
+		WHERE t.id = ? AND t.revoked_at = '' AND (t.expires_at = '' OR t.expires_at > ?)`,
+		id, fmtTime(now())))
+}
+
+// TouchToken records use. Callers rate it; it is a write per call otherwise.
+func (s *Store) TouchToken(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx, `UPDATE tokens SET last_used_at = ? WHERE id = ?`, fmtTime(now()), id)
+	return err
 }
 
 func (s *Store) ResolveLedger(ctx context.Context, ownerSlug, ledgerSlug string) (types.Ledger, error) {

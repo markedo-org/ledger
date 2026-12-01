@@ -68,6 +68,13 @@ func (s *Server) createOwner(c *gin.Context) {
 		body["note"] = "Owner admin, not bound to the first ledger. Name its MCP server task-ledger-admin."
 		body["mcp"] = s.App.AgentMCPConfig("task-ledger-admin", created.Token.Plain)
 	}
+	if created.Admin != nil {
+		body["admin_email"] = created.Admin.Email
+		body["sign_in_url"] = created.SignInURL
+	}
+	if created.Ledger != nil {
+		body["mcp_url"] = s.App.LedgerMCPURL(created.Ledger.OwnerSlug, created.Ledger.Slug)
+	}
 	if created.WriteToken != nil && created.Ledger != nil {
 		body["write_token"] = created.WriteToken.Plain
 		body["write_role"] = created.WriteToken.Token.Role
@@ -176,10 +183,15 @@ func (s *Server) htmlAdminPost(c *gin.Context) {
 			return
 		}
 		issued := ""
+		msg := "Created owner " + created.Owner.Slug + "."
+		if created.Admin != nil {
+			msg += " " + created.Admin.Email + " is its admin and signs in by email. One-time sign-in link, 15 minutes: " + created.SignInURL
+		}
 		if created.Token != nil {
 			issued = created.Token.Plain
+			msg += " The token below is an owner admin key, not bound to the first ledger."
 		}
-		s.renderAdmin(c, "Created owner "+created.Owner.Slug+". Token is owner admin, not bound to the first ledger.", issued)
+		s.renderAdmin(c, msg, issued)
 	case "set_max":
 		n, err := strconv.Atoi(strings.TrimSpace(c.PostForm("max_ledgers")))
 		if err != nil {

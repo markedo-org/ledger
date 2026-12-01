@@ -36,8 +36,13 @@ type CreateOwnerInput struct {
 type CreatedOwner struct {
 	Owner      types.Owner
 	Ledger     *types.Ledger
-	Token      *IssuedToken // owner-scoped admin
-	WriteToken *IssuedToken // ledger-bound write for the first ledger
+	Token      *IssuedToken // owner-scoped admin, only when an actor was asked for
+	WriteToken *IssuedToken // ledger-bound write for the first ledger, same
+	// Admin is the first member, when an email was given. SignInURL signs
+	// that person in once, within 15 minutes, so a signup page can send them
+	// straight to their board instead of handing them a secret to keep.
+	Admin     *types.Member
+	SignInURL string
 }
 
 func (a *App) CreateOwner(ctx context.Context, tok types.Token, in CreateOwnerInput) (CreatedOwner, error) {
@@ -66,6 +71,20 @@ func (a *App) CreateOwner(ctx context.Context, tok types.Token, in CreateOwnerIn
 		return CreatedOwner{}, err
 	}
 	out := CreatedOwner{Owner: o}
+	email, err := NormalizeEmail(in.Email)
+	if err != nil {
+		return out, err
+	}
+	if email != "" {
+		m, err := a.Store.UpsertMember(ctx, o.ID, email, types.ActorFrom(strings.SplitN(email, "@", 2)[0], "admin"), "operator", store.MemberGrant{Role: types.MemberAdmin})
+		if err != nil {
+			return out, err
+		}
+		out.Admin = &m
+		if out.SignInURL, err = a.memberSignInURL(ctx, email, o.Slug); err != nil {
+			return out, err
+		}
+	}
 	ledgerSlug := strings.ToLower(strings.TrimSpace(in.Ledger))
 	if ledgerSlug == "" {
 		return out, nil
@@ -79,7 +98,7 @@ func (a *App) CreateOwner(ctx context.Context, tok types.Token, in CreateOwnerIn
 	if actor == "" {
 		return out, nil
 	}
-	issued, err := a.issueToken(ctx, tok, slug, CreateTokenInput{Actor: actor, Role: types.RoleAdmin, Email: in.Email})
+	issued, err := a.issueToken(ctx, tok, slug, CreateTokenInput{Actor: actor, Role: types.RoleAdmin})
 	if err != nil {
 		return out, err
 	}

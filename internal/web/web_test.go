@@ -393,8 +393,10 @@ func TestOwnerPageAndLedgerSettings(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `/markedo/meta/settings`) {
 		t.Fatalf("settings link missing: %s", rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), `name="slug"`) {
-		t.Fatal("a ledger-bound admin must not see the create form")
+	// A legacy admin key bound to one ledger is an owner admin (it could
+	// always mint an owner-wide key), so the browser offers owner actions.
+	if !strings.Contains(rec.Body.String(), `name="slug"`) {
+		t.Fatal("a legacy admin key should see the create form")
 	}
 
 	widePlain, err := store.NewToken()
@@ -434,8 +436,17 @@ func TestOwnerPageAndLedgerSettings(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: "ledger_csrf", Value: csrf})
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "lgr_") {
-		t.Fatalf("create ledger %d %s", rec.Code, rec.Body.String())
+	// A new board no longer hands out a key on creation. The settings page
+	// shows the MCP URL to connect with, and keys are made there on purpose.
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/markedo/parallax/settings?created=1" {
+		t.Fatalf("create ledger %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	req = httptest.NewRequest(http.MethodGet, "/markedo/parallax/settings?created=1", nil)
+	req.AddCookie(&http.Cookie{Name: "ledger_session", Value: wide})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/markedo/parallax/mcp") || strings.Contains(rec.Body.String(), "lgr_") {
+		t.Fatalf("new ledger settings %d %s", rec.Code, rec.Body.String())
 	}
 	if err := s.SetMaxLedgers(context.Background(), boot.Owner.ID, 2); err != nil {
 		t.Fatal(err)

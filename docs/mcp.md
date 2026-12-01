@@ -4,11 +4,11 @@ task-ledger exposes a remote MCP server over **Streamable HTTP**.
 
 | | |
 | --- | --- |
-| Endpoint | `POST /mcp` (same origin as the API) |
 | Transport | Streamable HTTP, **stateless**, JSON responses |
-| SDK | `github.com/modelcontextprotocol/go-sdk` v1.2.0 (official) |
+| SDK | `github.com/modelcontextprotocol/go-sdk` v1.8.0 (official) |
 | Protocol | 2025-06-18 |
-| Auth | `Authorization: Bearer` (same tokens as the HTTP API). ChatGPT connects with OAuth and receives a ledger-bound read grant. See below. |
+| Endpoints | `/{owner}/{ledger}/mcp` per ledger; `/mcp` owner-wide |
+| Auth | OAuth 2.1 (a person approves the agent), or `Authorization: Bearer` with a key. See [`access.md`](access.md). |
 
 Not stdio. Not a wrapper around a CLI. Not the legacy SSE transport.
 
@@ -20,65 +20,62 @@ From a release binary or `go install`: `ledger serve` (flags: `-listen`,
 `-db`, `-boot-owner`, `-boot-ledger`, `-boot-actor`). From a clone:
 `make run` builds and listens on `127.0.0.1:8080` with `ledger.sqlite`.
 
-## Cursor / Claude Code config
+## Config
 
-A project-only agent needs one server, named for that ledger, with a
-ledger-bound write token. A provisioner uses a server named for admin, with
-the owner admin token. If the same agent does both, keep both servers. See
-[`contrib/mcp.json.example`](../contrib/mcp.json.example).
+Each ledger has its own endpoint, and the URL is the whole config:
 
 ```json
 {
   "mcpServers": {
-    "task-ledger-admin": {
-      "url": "http://127.0.0.1:8080/mcp",
-      "headers": {
-        "Authorization": "Bearer <owner-admin-token>"
-      }
-    },
-    "task-ledger-inbox": {
-      "url": "http://127.0.0.1:8080/mcp",
-      "headers": {
-        "Authorization": "Bearer <ledger-write-token>"
-      }
+    "task-ledger": {
+      "type": "http",
+      "url": "https://task-ledger.com/acme/inbox/mcp"
     }
   }
 }
 ```
 
-A token bound to one ledger is enough for project work. An owner-scoped
-token also defaults when that owner has exactly one ledger (the usual
-signup token). With several ledgers, pass `ledger` or mint a bound token.
+No secret, so commit it with the project. The first call gets a 401 that
+points the client at the OAuth metadata; the client opens a browser, a
+person signs in and approves the agent with a role (read, write, manage), and
+the client keeps a refresh token from then on. Tools on that endpoint default
+to its ledger and refuse any other. People, roles and the consent screen are
+in [`access.md`](access.md).
 
-`ledger mcp print` emits this JSON from `~/.ledger/config`. See
-[cli.md](cli.md).
+An agent nobody can sign in for (CI, a server) gets a **key** from the
+ledger's settings page and sends it to the same URL:
+
+```json
+{
+  "mcpServers": {
+    "task-ledger": {
+      "type": "http",
+      "url": "https://task-ledger.com/acme/inbox/mcp",
+      "headers": { "Authorization": "Bearer <key>" }
+    }
+  }
+}
+```
+
+The owner-wide `/mcp` remains for keys and for agents that work several
+ledgers; there, pass `ledger` when the owner has more than one.
+
+`ledger mcp print --oauth` emits the URL form from `~/.ledger/config`;
+`ledger mcp print` emits the key form. See [cli.md](cli.md).
 
 Install the agent skill with `npx skills add markedo-org/ledger -s task-ledger`.
 See `.agents/skills/task-ledger/`.
 
-## ChatGPT, read-only
+## ChatGPT
 
-ChatGPT's web UI can attach a remote MCP server, and it will not send a
-static bearer. It speaks OAuth. `LEDGER_PUBLIC_URL` must be the public
-https origin, because that value is the issuer and the resource
-(`{origin}/mcp`).
-
-In ChatGPT: Plugins, Add custom MCP server, URL `{origin}/mcp`,
-authentication OAuth. Sign in with the **owner admin** token when asked,
-and pick one ledger. The grant is a ledger-bound read token with actor
-`chatgpt`. ChatGPT receives short-lived access tokens and a refresh token,
-so the connection stays up until that read token is revoked (`ledger token
-list`, then `ledger token revoke`). The plaintext of the read token is
-never shown. A read token's MCP server advertises only `list_ledgers`,
-`list_tasks`, and `get_task`, and the API refuses every mutation.
-
-The client allowlist is ChatGPT's published client metadata
-(`https://chatgpt.com/oauth/client.json` and the per-connection
-`/oauth/{callback}/client.json`). Other hosts are refused.
+ChatGPT is an OAuth client like any other. In ChatGPT: Plugins, Add custom
+MCP server, the ledger's URL, authentication OAuth. It asks for
+`ledger:read`, so the consent screen offers read only. Its tools are
+`list_ledgers`, `list_tasks`, and `get_task`, and the API refuses every
+mutation. Disconnect it from the ledger's settings.
 
 Review links are unchanged: they still carry the role of the token that
-minted them. Read is a token you mint on purpose, not a downgrade of a
-review session.
+minted them.
 
 ## Tools
 
@@ -87,15 +84,23 @@ review session.
 `create_owner`, `set_max_ledgers`, `list_tasks`, `get_task`, `create_task`,
 `claim_task`, `next_task`, `add_note`, `set_check`, `set_phase`,
 `close_task`, `verify_task`, `heartbeat_task`, `release_task`, `review_url`,
-`set_tags`, `set_title`, `list_series`, `create_series`, `set_default_series`. `set_phase` accepts optional `force` to override a fourth deferral.
+`set_tags`, `set_title`, `list_series`, `create_series`, `set_default_series`,
+`set_ledger`, `list_members`, `put_member`, `remove_member`. `set_phase`
+accepts optional `force` to override a fourth deferral.
 
-`create_owner` and `set_max_ledgers` need the operator token
-(`LEDGER_OPERATOR_TOKEN`). `create_ledger` and `create_token` accept owner admin
-or operator; the operator may mint role write or read but not admin for an owner that
-already exists. `list_tokens`, `revoke_token`, and `reset_ledger` are owner admin
-only. A ledger-bound write token is refused for token list and revoke. `reset_ledger` requires `confirm` equal to
-`owner/ledger`. It wipes every task and restarts every series at 001.
-Write tokens are refused. Tokens and the ledger row stay.
+The list a client sees follows its role, so an agent is not handed tools it
+would only be refused on:
+
+| Role | Adds to the task tools |
+| --- | --- |
+| read | `list_ledgers`, `list_tasks`, `get_task` only |
+| write | the task tools, `list_series` |
+| manage | `create_series`, `set_default_series`, `set_ledger`, `reset_ledger`, `create_token`, `list_tokens`, `revoke_token`, for its ledger |
+| owner admin | the same for every ledger, plus `create_ledger`, `list_members`, `put_member`, `remove_member` |
+| operator | `create_owner`, `set_max_ledgers`, `create_ledger`, `create_token` (write or read) |
+
+`reset_ledger` requires `confirm` equal to `owner/ledger`. It wipes every task
+and restarts every series at 001. Keys, agents and settings stay.
 
 `create_token` returns plaintext and id once. Prefer `next_task` over list-then-claim. `create_task` requires `idempotency_key`.
 `close_task` requires `evidence`. Moving a task later requires `reason`.
@@ -117,19 +122,18 @@ and then vanished is worse to read than a closed row that explains itself.
 task is one call rather than four. Every index is resolved before anything is
 written: if one of them does not exist, none of them are ticked.
 
-There is deliberately no tool for ledger settings. Title and retention are
-changed on the board or with `ledger ledger set-retention`, not by an agent.
-Retention is the one setting whose effect you cannot see in the reply to the
-call that made it: it is a standing instruction to delete finished work on a
-timer, and the deletion lands weeks later, on a board nobody was watching at the
-time. `reset_ledger` is destructive too, but visibly and at once, and it makes
-you name the ledger to confirm. A retention change made by an agent that
-misread a request would look like nothing at all until the history was gone.
+`set_ledger` changes title and retention, for a principal with manage. Until
+0.29 there was deliberately no such tool, because retention is the one
+setting whose effect you cannot see in the reply: purge is a standing
+instruction to delete finished work on a timer. It exists now because an
+agent given manage is meant to run its board, and manage is a role a person
+grants on purpose on the consent screen. Its description tells the agent to
+set purge only when the humans asked.
 
-Every ledger starts with series `T`. `create_series` (owner admin) adds a
+Every ledger starts with series `T`. `create_series` (manage) adds a
 one-letter series numbered from 001, at most five per ledger, and `default:
 true` makes it the series `create_task` and `next_task` use when the call
-passes no `prefix`. `set_default_series` moves the default between existing
+passes no `prefix`. `set_default_series` (manage) moves the default between existing
 series. `list_series` shows what exists and is open to any token on the
 ledger. `create_task` with a prefix the ledger does not have is refused with
 the list of series it does have. It does not create one, because a mistyped

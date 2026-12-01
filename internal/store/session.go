@@ -49,8 +49,8 @@ func (s *Store) CreateSession(ctx context.Context, actor, githubID, login, owner
 func (s *Store) LookupSession(ctx context.Context, plain string) (types.Session, error) {
 	var sess types.Session
 	var exp, created string
-	err := s.db.QueryRowContext(ctx, `SELECT id, actor, github_id, github_login, owner_slug, ledger_slug, role, token_id, expires_at, created_at FROM sessions WHERE token_hash = ?`,
-		HashToken(plain)).Scan(&sess.ID, &sess.Actor, &sess.GitHubID, &sess.GitHubLogin, &sess.OwnerSlug, &sess.LedgerSlug, &sess.Role, &sess.TokenID, &exp, &created)
+	err := s.db.QueryRowContext(ctx, `SELECT id, actor, github_id, github_login, owner_slug, ledger_slug, role, token_id, email, expires_at, created_at FROM sessions WHERE token_hash = ?`,
+		HashToken(plain)).Scan(&sess.ID, &sess.Actor, &sess.GitHubID, &sess.GitHubLogin, &sess.OwnerSlug, &sess.LedgerSlug, &sess.Role, &sess.TokenID, &sess.Email, &exp, &created)
 	if err != nil {
 		return sess, err
 	}

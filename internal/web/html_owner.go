@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,55 +11,50 @@ import (
 	"github.com/markedo-org/ledger/internal/types"
 )
 
-func (s *Server) tokenFromSession(c *gin.Context, sess types.Session) (types.Token, error) {
-	tok := types.Token{
-		Actor:      sess.Actor,
-		OwnerSlug:  sess.OwnerSlug,
-		LedgerSlug: sess.LedgerSlug,
-	}
-	if sess.IsOperator() {
-		tok.Role = types.RoleOperator
-		return tok, nil
-	}
-	tok.Role = sess.Role
-	if tok.Role == "" {
-		tok.Role = types.RoleWrite
-	}
-	o, err := s.App.Store.OwnerBySlug(c.Request.Context(), sess.OwnerSlug)
+// sessionAccess is what the signed-in browser may do in an owner. It is read
+// fresh per request: a member removed or demoted loses access at once.
+func (s *Server) sessionAccess(c *gin.Context, sess types.Session, owner string) (app.Access, bool) {
+	x, err := s.App.SessionAccess(c.Request.Context(), sess, owner)
 	if err != nil {
-		return tok, err
+		return app.Access{}, false
 	}
-	tok.OwnerID = o.ID
-	if sess.LedgerSlug != "" {
-		l, err := s.App.PublicLedger(c.Request.Context(), sess.OwnerSlug, sess.LedgerSlug)
-		if err != nil {
-			return tok, err
-		}
-		tok.LedgerID = l.ID
-	}
-	return tok, nil
+	return x, true
 }
 
-// canManageLedger is true for an operator, an owner-wide admin session, or an
-// admin session bound to that ledger. An empty ledger means owner-wide only.
-// Settings change retention, which deletes work, so a write session is refused
-// here exactly as it is on the REST route.
-func canManageLedger(sess types.Session, ok bool, owner, ledger string) bool {
+// canSee gates every HTML page. The operator sees the pages outside a
+// tenancy and nothing inside one.
+func (s *Server) canSee(c *gin.Context, sess types.Session, owner, ledger string) bool {
+	if sess.IsOperator() {
+		return owner == ""
+	}
+	if owner == "" {
+		return true
+	}
+	x, ok := s.sessionAccess(c, sess, owner)
+	return ok && x.CanSee(ledger)
+}
+
+func (s *Server) canManage(c *gin.Context, sess types.Session, signedIn bool, owner, ledger string) bool {
+	if !signedIn || sess.IsOperator() {
+		return false
+	}
+	x, ok := s.sessionAccess(c, sess, owner)
 	if !ok {
 		return false
 	}
-	// No operator branch: a ledger's title and retention belong to its owner.
-	// Rendering the form for a host session only invited a 403 on submit.
-	if sess.Role != types.RoleAdmin {
-		return false
+	if ledger == "" {
+		return x.OwnerWide()
 	}
-	if sess.OwnerSlug != owner {
-		return false
+	return x.CanManage(ledger)
+}
+
+// sessionToken is the principal a browser action runs as.
+func (s *Server) sessionToken(c *gin.Context, sess types.Session, owner, ledger string) (types.Token, error) {
+	x, ok := s.sessionAccess(c, sess, owner)
+	if !ok {
+		return types.Token{}, app.ErrForbidden
 	}
-	if sess.LedgerSlug == "" {
-		return true
-	}
-	return ledger != "" && sess.LedgerSlug == ledger
+	return x.Token(ledger), nil
 }
 
 func (s *Server) htmlOwnerPost(c *gin.Context) {
@@ -72,11 +66,11 @@ func (s *Server) htmlOwnerPost(c *gin.Context) {
 		return
 	}
 	sess, ok := s.sessionFrom(c)
-	if !canManageLedger(sess, ok, owner, "") {
+	if !s.canManage(c, sess, ok, owner, "") {
 		s.htmlErr(c, app.ErrForbidden)
 		return
 	}
-	tok, err := s.tokenFromSession(c, sess)
+	tok, err := s.sessionToken(c, sess, owner, "")
 	if err != nil {
 		s.htmlErr(c, err)
 		return
@@ -86,24 +80,7 @@ func (s *Server) htmlOwnerPost(c *gin.Context) {
 		s.renderOwnerMsg(c, owner, createLedgerMessage(err), slug, title)
 		return
 	}
-	issued, err := s.App.MintProjectWrite(c.Request.Context(), tok, owner, l.Slug, app.ProjectActor(tok, ""))
-	if err != nil {
-		log.Printf("mint project write for %s/%s: %v", owner, l.Slug, err)
-	}
-	plain := ""
-	if issued != nil {
-		plain = issued.Plain
-	}
-	c.Status(http.StatusOK)
-	c.Header("Content-Type", "text/html; charset=utf-8")
-	if err := s.tmpl.ExecuteTemplate(c.Writer, "created", s.page(c, gin.H{
-		"Title":      owner + "/" + l.Slug,
-		"Owner":      owner,
-		"Ledger":     l.Slug,
-		"WriteToken": plain,
-	})); err != nil {
-		log.Printf("template: %v", err)
-	}
+	c.Redirect(http.StatusSeeOther, "/"+owner+"/"+l.Slug+"/settings?created=1")
 }
 
 func createLedgerMessage(err error) string {
@@ -128,119 +105,115 @@ func (s *Server) renderOwnerMsg(c *gin.Context, owner, message, slug, title stri
 	s.renderOwner(c, o, ledgers, message, slug, title)
 }
 
+type ledgerRow struct {
+	app.LedgerInfo
+	CanManage bool
+	Role      string
+}
+
 func (s *Server) renderOwner(c *gin.Context, o types.Owner, ledgers []app.LedgerInfo, message, formSlug, formTitle string) {
 	owner := o.Slug
 	used := len(ledgers)
 	sess, signedIn := s.sessionFrom(c)
-	if signedIn && sess.LedgerSlug != "" {
-		filtered := ledgers[:0]
-		for _, l := range ledgers {
-			if l.Slug == sess.LedgerSlug {
-				filtered = append(filtered, l)
+	var x app.Access
+	hasAccess := false
+	if signedIn && !sess.IsOperator() {
+		x, hasAccess = s.sessionAccess(c, sess, owner)
+	}
+	rows := make([]ledgerRow, 0, len(ledgers))
+	for _, l := range ledgers {
+		role := ""
+		if hasAccess {
+			role = x.RoleOn(l.Slug)
+			if role == "" {
+				continue
 			}
+		} else if s.Auth.HTMLLocked() {
+			continue
 		}
-		ledgers = filtered
+		rows = append(rows, ledgerRow{LedgerInfo: l, CanManage: role == types.RoleManage, Role: role})
 	}
 	unused := 0
 	if o.MaxLedgers > 0 && o.MaxLedgers > used {
 		unused = o.MaxLedgers - used
 	}
-	// Decided per row. An owner-wide admin manages all of them, an admin bound
-	// to one ledger manages that one, and everybody else manages none.
-	type ledgerRow struct {
-		app.LedgerInfo
-		CanManage bool
-	}
-	rows := make([]ledgerRow, 0, len(ledgers))
-	ownerWide := canManageLedger(sess, signedIn, owner, "")
-	for _, l := range ledgers {
-		rows = append(rows, ledgerRow{LedgerInfo: l, CanManage: canManageLedger(sess, signedIn, owner, l.Slug)})
+	admin := hasAccess && x.OwnerWide()
+	var members []types.Member
+	if admin {
+		var err error
+		members, err = s.App.ListMembers(c.Request.Context(), x.Token(""), owner)
+		if err != nil {
+			log.Printf("list members: %v", err)
+		}
 	}
 	c.Status(http.StatusOK)
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(c.Writer, "owner", s.page(c, gin.H{
-		"Title":         owner,
-		"Owner":         owner,
-		"Ledgers":       rows,
-		"MaxLedgers":    o.MaxLedgers,
-		"Used":          used,
-		"Unused":        unused,
-		"CanCreate":     ownerWide,
-		"CanManage":     ownerWide,
-		"SignedIn":      signedIn,
-		"SessionLedger": sess.LedgerSlug,
-		"Message":       message,
-		"FormSlug":      formSlug,
-		"FormTitle":     formTitle,
+		"Title":      owner,
+		"Owner":      owner,
+		"Ledgers":    rows,
+		"MaxLedgers": o.MaxLedgers,
+		"Used":       used,
+		"Unused":     unused,
+		"CanCreate":  admin,
+		"Admin":      admin,
+		"SignedIn":   signedIn,
+		"Members":    members,
+		"Me":         x.Email,
+		"Message":    message,
+		"FormSlug":   formSlug,
+		"FormTitle":  formTitle,
 	})); err != nil {
 		log.Printf("template: %v", err)
 	}
 }
 
-func (s *Server) htmlLedgerSettings(c *gin.Context) {
-	s.renderLedgerSettings(c, "")
-}
-
-func (s *Server) htmlLedgerSettingsPost(c *gin.Context) {
+// htmlMembersPost invites, changes or removes a member. Owner admin only.
+func (s *Server) htmlMembersPost(c *gin.Context) {
+	owner := c.Param("owner")
 	if !s.checkCSRF(c) {
-		s.renderLedgerSettings(c, "That save could not be completed. Reload the page and try again.")
+		s.renderOwnerMsg(c, owner, "That form could not be completed. Reload the page and try again.", "", "")
 		return
 	}
-	owner, ledger := c.Param("owner"), c.Param("ledger")
 	sess, ok := s.sessionFrom(c)
-	if !canManageLedger(sess, ok, owner, ledger) {
+	if !s.canManage(c, sess, ok, owner, "") {
 		s.htmlErr(c, app.ErrForbidden)
 		return
 	}
-	title := strings.TrimSpace(c.PostForm("title"))
-	archive, err := strconv.Atoi(strings.TrimSpace(c.PostForm("archive_done_after_days")))
-	if err != nil {
-		s.renderLedgerSettings(c, "Archive days must be a number. Use 0 to never hide DONE.")
-		return
-	}
-	purge, err := strconv.Atoi(strings.TrimSpace(c.PostForm("purge_done_after_days")))
-	if err != nil {
-		s.renderLedgerSettings(c, "Purge days must be a number. Use 0 to never delete DONE.")
-		return
-	}
-	tok, err := s.tokenFromSession(c, sess)
+	tok, err := s.sessionToken(c, sess, owner, "")
 	if err != nil {
 		s.htmlErr(c, err)
 		return
 	}
-	if _, err := s.App.PatchLedger(c.Request.Context(), tok, owner, ledger, &title, &archive, &purge); err != nil {
-		s.renderLedgerSettings(c, strings.TrimPrefix(err.Error(), "invalid: "))
-		return
+	ctx := c.Request.Context()
+	email := strings.TrimSpace(c.PostForm("email"))
+	var msg string
+	switch c.PostForm("action") {
+	case "remove":
+		err = s.App.RemoveMember(ctx, tok, owner, email)
+		msg = "Removed " + email + "."
+	default:
+		in := app.MemberInput{Email: email}
+		if access := c.PostForm("access"); access == types.MemberAdmin {
+			in.Role = types.MemberAdmin
+		} else {
+			in.Ledger = c.PostForm("ledger")
+			in.Role = c.PostForm("role")
+			if in.Ledger == "" {
+				in.Role = types.MemberUser
+			}
+		}
+		_, err = s.App.PutMember(ctx, tok, owner, in)
+		msg = "Saved " + email + "."
+		if s.App.MailEnabled() {
+			msg += " New members get a sign-in link by email."
+		}
 	}
-	c.Redirect(http.StatusSeeOther, "/"+owner+"/"+ledger+"/settings?saved=1")
-}
-
-func (s *Server) renderLedgerSettings(c *gin.Context, message string) {
-	owner, ledger := c.Param("owner"), c.Param("ledger")
-	sess, ok := s.sessionFrom(c)
-	if !canManageLedger(sess, ok, owner, ledger) {
-		s.htmlErr(c, app.ErrForbidden)
-		return
-	}
-	l, err := s.App.PublicLedger(c.Request.Context(), owner, ledger)
 	if err != nil {
-		s.htmlErr(c, err)
-		return
+		msg = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(err.Error(), "invalid: "), "policy: "), "forbidden: ")
+		if errors.Is(err, app.ErrNotFound) {
+			msg = "No such member or ledger."
+		}
 	}
-	archive, purge := s.App.EffectiveRetention(l)
-	if message == "" && c.Query("saved") == "1" {
-		message = "Saved."
-	}
-	c.Status(http.StatusOK)
-	c.Header("Content-Type", "text/html; charset=utf-8")
-	_ = s.tmpl.ExecuteTemplate(c.Writer, "settings", s.page(c, gin.H{
-		"Title":       owner + "/" + ledger + " settings",
-		"Owner":       owner,
-		"Ledger":      l.Slug,
-		"LedgerTitle": l.Title,
-		"Archive":     archive,
-		"Purge":       purge,
-		"Message":     message,
-		"CanManage":   true,
-	}))
+	s.renderOwnerMsg(c, owner, msg, "", "")
 }

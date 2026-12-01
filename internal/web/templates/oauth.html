@@ -5,22 +5,41 @@
   <div class="meta">{{template "appearance"}}</div>
 </header>
 <main class="gate-main">
-  <h2>Share a ledger with ChatGPT</h2>
-  {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
+  {{with .V}}
   {{if .Pending}}
-  <p>ChatGPT will be able to read tasks on the ledger you pick, including titles, notes, and checks. It cannot create, claim, or close anything. The connection stays until you revoke the read token whose actor is chatgpt.</p>
-  <form class="signin" method="post" action="/oauth/authorize">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <h2>Connect {{.ClientName}}</h2>
+  <p><strong>{{.ClientName}}</strong> wants to work on your ledger as an agent.
+  {{if .Registered}}It registered itself with this server.{{else}}It is described by <code>{{.ClientHost}}</code>.{{end}}
+  Approving sends it back to <code>{{.RedirectHost}}</code>.</p>
+  <form class="signin consent" method="post" action="/oauth/authorize">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
     <input type="hidden" name="pending" value="{{.Pending}}">
-    <label for="ledger">Ledger</label>
-    <select id="ledger" name="ledger" required>
-      {{range .Ledgers}}
-      <option value="{{.Slug}}">{{.Slug}}{{if and .Title (ne .Title .Slug)}} ({{.Title}}){{end}}</option>
+    <label for="target">Ledger</label>
+    <select id="target" name="target" required>
+      {{range .Targets}}
+      <option value="{{.Key}}">{{if .Ledger}}{{.Owner}}/{{.Ledger}}{{if and .Title (ne .Title .Ledger)}} ({{.Title}}){{end}}{{else}}All of {{.Owner}} (owner admin){{end}}</option>
       {{end}}
     </select>
-    <button type="submit">Allow read access</button>
-    <button type="submit" name="deny" value="1">Refuse</button>
+    <fieldset class="roles">
+      <legend>What it may do</legend>
+      {{range .Roles}}
+      <label class="role">
+        <input type="radio" name="role" value="{{.Name}}"{{if .Default}} checked{{end}} required>
+        <span><strong>{{.Label}}</strong> <span class="hint">{{.Hint}}</span></span>
+      </label>
+      {{end}}
+    </fieldset>
+    <label for="actor">Agent name</label>
+    <input id="actor" name="actor" value="{{.Actor}}" required maxlength="64" pattern="[a-z][a-z0-9_-]{0,63}" autocomplete="off">
+    <p class="hint">Shown on the board as the one who claimed, noted or closed. Use a different name per agent so you can tell them apart.</p>
+    <button type="submit">Connect</button>
+    <button type="submit" name="deny" value="1" formnovalidate>Refuse</button>
   </form>
+  <p class="hint">Signed in as {{.Signed}}. Disconnect any time from the ledger's settings, under Agents and keys.</p>
+  {{else}}
+  <h2>Connect an agent</h2>
+  {{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
+  {{end}}
   {{end}}
 </main>
 {{template "foot" .}}
